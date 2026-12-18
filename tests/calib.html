@@ -1,0 +1,69 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"></head><body><pre id="out">running…</pre>
+<script type="module">
+// Calibrates link-quality thresholds: real phone recordings + added noise at many levels;
+// per frame, the measured link SNR (shared scale, linkquality.js) and whether it decoded.
+//   tests/run.sh 'tests/calib.html?runs=rg6:68:robust,normal,fast;rg8:84:narLoud=turbo'
+import { SR, makeProfile } from '../src/modem/profiles.js';
+import { demodulate } from '../src/modem/demodulator.js';
+import { makeBackground } from '../src/channel/noise.js';
+import { Rng } from '../src/dsp/rng.js';
+import { cn0ToSnr, warmupSnr } from '../src/modem/linkquality.js';
+const q = new URLSearchParams(location.search);
+const runs = (q.get('runs') || 'rg6:68:robust,normal,fast;rg8:84:narLoud=turbo').split(';').map((r) => { const [f, n, ids] = r.split(':'); return { f, n: +n, ids: ids.split(',').map((x) => x.split('=')) }; });
+const bg = q.get('bg') || 'white';
+const levels = [null, 20, 15, 12, 9, 6, 3, 0, -3, -6, -9];
+const seeds = +(q.get('seeds') || 2);
+const reps = await (await fetch('/api/reports')).json();
+const rows = {}; // name -> [{level, snr, ok}]
+for (const run of runs) {
+  const x = new Float32Array(await (await fetch(`/captures/${run.f}.f32`)).arrayBuffer());
+  const gen = reps.find((r) => r.n === run.n);
+  const p0 = makeProfile({ id: 'p0', ...gen.parts[0].def });
+  const lead = (demodulate(x, p0).peaks[0] ?? 0) / SR - 0.4;
+  for (const [id, name = id] of run.ids) {
+    const pt = gen.parts.find((p) => p.id === id);
+    const prof = makeProfile({ id, ...pt.def });
+    const seg = x.subarray(Math.max(0, Math.round((lead + pt.start - 0.3) * SR)), Math.min(x.length, Math.round((lead + pt.start + pt.sec + 0.3) * SR)));
+    const B = SR / 20, pw = [];
+    for (let i = 0; i + B <= seg.length; i += B) { let s = 0; for (let j = i; j < i + B; j++) s += seg[j] * seg[j]; pw.push(s / B); }
+    pw.sort((a, b) => a - b);
+    const sig = pw.slice(pw.length >> 1).reduce((a, b) => a + b, 0) / (pw.length - (pw.length >> 1));
+    rows[name] = [];
+    for (const lv of levels) {
+      for (let sd = 1; sd <= (lv === null ? 1 : seeds); sd++) {
+        const y = Float32Array.from(seg);
+        if (lv !== null) { const nz = makeBackground(bg, y.length, SR, new Rng(77 * sd + 5)); const a = Math.sqrt(sig) * 10 ** (-lv / 20); for (let i = 0; i < y.length; i++) y[i] += a * nz[i]; }
+        const d = demodulate(y, prof);
+        // Warm-up SNR: the first chirp of this part.
+        const first = d.peaks.length ? d.peaks[0] : Math.round(0.3 * SR + 0.4 * SR);
+        const wu = warmupSnr(y, first, prof.tones[prof.tones.length >> 1]);
+        const seen = new Set();
+        for (const f of d.frames) {
+          if (f.kind === 'extra') continue;
+          if (f.ok) { if (seen.has(f.idx)) continue; seen.add(f.idx); }
+          rows[name].push({ lv, snr: wu ? wu.snr : null, own: f.link?.cn0 != null ? cn0ToSnr(f.link.cn0) : null, ok: f.ok });
+        }
+        const miss = pt.frames.length - seen.size - d.frames.filter((f) => !f.ok && f.kind !== 'extra').length;
+        for (let i = 0; i < miss; i++) rows[name].push({ lv, snr: wu ? wu.snr : null, ok: false });
+      }
+    }
+  }
+}
+const out = [];
+const med = (a) => { const b = a.filter((v) => v != null).sort((x, y) => x - y); return b.length ? b[b.length >> 1] : NaN; };
+out.push('added noise →  ' + levels.map((l) => (l === null ? 'none' : `${l}dB`).padStart(13)).join(''));
+for (const [name, rs] of Object.entries(rows)) {
+  out.push(name.padEnd(14) + levels.map((l) => { const g = rs.filter((r) => r.lv === l); return `${med(g.map((r) => r.snr)).toFixed(1)}/${Math.round((100 * g.filter((r) => r.ok).length) / g.length)}%`.padStart(13); }).join(''));
+}
+out.push('(cells: median warm-up SNR dB / frames OK)');
+// Threshold: the lowest noise level where ≥ 90% of frames decode, both there and at the next
+// cleaner level (so one lucky level does not count); its median warm-up SNR is what the
+// profile needs. Levels without added noise are skipped: there room echo, not noise, decides.
+for (const [name, rs] of Object.entries(rows)) {
+  const good = (l) => { const g = rs.filter((r) => r.lv === l); return g.length && g.filter((r) => r.ok).length / g.length >= 0.9; };
+  let th = null;
+  for (let i = levels.length - 1; i >= 2; i--) if (good(levels[i]) && good(levels[i - 1])) { th = med(rs.filter((r) => r.lv === levels[i]).map((r) => r.snr)); break; }
+  out.push(`THRESHOLD ${name}: ${th?.toFixed(1)} dB`);
+}
+document.getElementById('out').textContent = out.join('\n');
+</script></body></html>

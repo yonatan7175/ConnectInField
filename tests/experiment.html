@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>Frame size experiment</title></head>
+<body style="font-family: monospace; background:#111; color:#ddd">
+<pre id="out">running…</pre>
+<script type="module">
+// Compares Robust-profile variants (frame payload size, chirp length) under
+// fading and dropouts. Metric: effective bit/s including resends
+// = payload bits * frame success rate / frame air time.
+import { makeProfile, PROFILES } from '../src/modem/profiles.js';
+import { modulate } from '../src/modem/modulator.js';
+import { demodulate } from '../src/modem/demodulator.js';
+import { toFrames } from '../src/modem/message.js';
+import { simulate, DEFAULT_PARAMS } from '../src/channel/channel.js';
+
+const base = PROFILES.robust;
+const variants = [];
+for (const payload of [48, 32, 24, 16]) for (const chirpDur of [0.4, 0.25]) {
+  variants.push(makeProfile({ ...base, id: `robust-${payload}-${chirpDur}`, payload, chirpDur }));
+}
+variants.push(PROFILES.normal, PROFILES.fast);
+
+const S = { ...DEFAULT_PARAMS, pttDelayMs: 150 };
+const BAD = {
+  ...S, rangeKm: 9, terrainLoss: 4, doppler: 2, kFactor: 0, impulseRate: 2, dropoutRate: 6, dropoutMs: 400,
+  clockPpm: 150, humLevel: -30, bgType: 'gunfire', bgLevel: -10,
+};
+const SETS = {
+  easy: {
+    'edge 8km walk':   { ...S, rangeKm: 8, doppler: 0.8, kFactor: 3 },
+    'fading 9km 2Hz':  { ...S, rangeKm: 9, doppler: 2, kFactor: 0 },
+    'APC 6km 4Hz':     { ...S, rangeKm: 6, doppler: 4, kFactor: 0, bgType: 'engine', bgLevel: -8 },
+    'dropouts 3km':    { ...S, rangeKm: 3, doppler: 0.5, dropoutRate: 10, dropoutMs: 400 },
+    'squelch off 14km':{ ...S, rangeKm: 14, doppler: 0.8, kFactor: 3, squelch: false },
+  },
+  hard: {
+    'bad day':         BAD,
+    '11km 1Hz K0':     { ...S, rangeKm: 11, doppler: 1, kFactor: 0 },
+    '10km slow 0.3Hz': { ...S, rangeKm: 10, doppler: 0.3, kFactor: 0 },
+    '12km 3Hz K0':     { ...S, rangeKm: 12, doppler: 3, kFactor: 0 },
+    'drop 20/min':     { ...S, rangeKm: 3, doppler: 0.5, dropoutRate: 20, dropoutMs: 600 },
+  },
+};
+const scenarios = SETS[new URLSearchParams(location.search).get('set') || 'easy'];
+const params = new URLSearchParams(location.search);
+const TRIALS = +(params.get('trials') || 8);
+const bytes = new Uint8Array(240).map((_, i) => (i * 73 + 11) & 0xff);
+
+const lines = [];
+const head = 'variant'.padEnd(22) + 'frame s'.padStart(8) + Object.keys(scenarios).map((k) => k.padStart(18)).join('');
+lines.push('cells: frame success % / effective bit/s incl. resends', head);
+for (const p of variants) {
+  const frames = toFrames(bytes, 0x4242, p);
+  const { samples } = modulate(p, frames, { warmupMs: 400 });
+  let row = p.id.padEnd(22) + p.frameSec.toFixed(2).padStart(8);
+  for (const sc of Object.values(scenarios)) {
+    let ok = 0;
+    for (let t = 0; t < TRIALS; t++) {
+      const sim = simulate(samples, { ...sc, seed: 1000 + t * 7919 });
+      ok += demodulate(sim.rx, p).frames.filter((f) => f.ok && f.msgId === 0x4242).length;
+    }
+    const rate = ok / (TRIALS * frames.length);
+    const eff = (p.payload * 8 * rate) / p.frameSec;
+    row += `${(rate * 100).toFixed(0)}% / ${eff.toFixed(0)}`.padStart(18);
+  }
+  lines.push(row);
+  document.getElementById('out').textContent = lines.join('\n');
+  await new Promise((r) => setTimeout(r, 0));
+}
+lines.push('', 'DONE');
+document.getElementById('out').textContent = lines.join('\n');
+</script>
+</body>
+</html>

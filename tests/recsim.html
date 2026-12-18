@@ -1,0 +1,68 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"></head><body><pre id="out">running…</pre>
+<script type="module">
+// Checks the profile recommendation (linkquality.js) against the radio simulator: for each
+// condition, every profile is sent; the recommendation is made from what the receiver of a
+// Normal transmission measured (warm-up SNR + lost frames), as in real use. Good = the
+// recommended profile delivers ≥ 90% of frames and no faster profile would have.
+//   tests/run.sh 'tests/recsim.html?seeds=3'
+import { SR, PROFILES } from '../src/modem/profiles.js';
+import { modulate } from '../src/modem/modulator.js';
+import { demodulate } from '../src/modem/demodulator.js';
+import { toFrames } from '../src/modem/message.js';
+import { simulate, DEFAULT_PARAMS } from '../src/channel/channel.js';
+import { warmupSnr, recommend, fadeStats, SPEED_ORDER } from '../src/modem/linkquality.js';
+const q = new URLSearchParams(location.search);
+const seeds = +(q.get('seeds') || 3);
+const conds = [
+  ['1 km', { rangeKm: 1, doppler: 0 }],
+  ['4 km', { rangeKm: 4, doppler: 1 }],
+  ['6 km', { rangeKm: 6, doppler: 1 }],
+  ['8 km', { rangeKm: 8, doppler: 1 }],
+  ['9 km', { rangeKm: 9, doppler: 1 }],
+  ['10 km', { rangeKm: 10, doppler: 1 }],
+  ['11 km', { rangeKm: 11, doppler: 1 }],
+  ['12 km', { rangeKm: 12, doppler: 1 }],
+  ['14 km sq off', { rangeKm: 14, doppler: 1, squelch: false }],
+  ['3 km engine −10', { rangeKm: 3, doppler: 1, bgType: 'engine', bgLevel: -10 }],
+  ['3 km babble −6', { rangeKm: 3, doppler: 1, bgType: 'babble', bgLevel: -6 }],
+  ['bad day', { rangeKm: 9, doppler: 3, bgType: 'engine', bgLevel: -10, impulseRate: 20 }],
+  ['handset (air −25)', { rangeKm: 1, doppler: 0, coupling: 'air', reverbDb: -25, bgType: 'babble', bgLevel: -20 }],
+  ['room (air −10)', { rangeKm: 1, doppler: 0, coupling: 'air', reverbDb: -10 }],
+];
+let z = 7;
+const data = Uint8Array.from({ length: 600 }, () => ((z = (z * 1103515245 + 12345) >>> 0) >>> 16) & 255);
+const tx = {};
+for (const id of SPEED_ORDER) { const p = PROFILES[id]; const frames = toFrames(data, 0x55, p, 0); tx[id] = { p, n: frames.length, samples: modulate(p, frames, { warmupMs: 400 }).samples }; }
+const out = ['condition'.padEnd(20) + SPEED_ORDER.map((id) => id.padEnd(9)).join('') + 'snr    recs            verdict'];
+let good = 0, slow = 0, bad = 0;
+for (const [name, cp] of conds) {
+  const okp = {};
+  const recs = [];
+  const snrs = [];
+  for (const id of SPEED_ORDER) {
+    let ok = 0;
+    for (let s = 1; s <= seeds; s++) {
+      const sim = simulate(tx[id].samples, { ...DEFAULT_PARAMS, ...cp, seed: s });
+      const d = demodulate(sim.rx, tx[id].p);
+      const n = new Set(d.frames.filter((f) => f.ok).map((f) => f.idx)).size;
+      ok += n;
+      if (id === 'normal') {
+        const pk = d.peaks[0];
+        const w = pk != null ? warmupSnr(sim.rx, pk, tx[id].p.tones[tx[id].p.tones.length >> 1]) : null;
+        snrs.push(w ? w.snr : null);
+        recs.push(recommend({ snr: w ? w.snr : null, current: 'normal', lost: 1 - n / tx[id].n, fade: fadeStats(d.frames.filter((f) => f.ok).sort((a, b) => a.pos - b.pos)) }).id);
+      }
+    }
+    okp[id] = ok / (seeds * tx[id].n);
+  }
+  // Fastest profile that really works here.
+  const best = SPEED_ORDER.find((id) => okp[id] >= 0.9) ?? 'robust';
+  const verdict = recs.map((r) => (okp[r] >= 0.9 || r === 'robust') ? (SPEED_ORDER.indexOf(r) > SPEED_ORDER.indexOf(best) ? 'slow' : 'good') : 'BAD');
+  for (const v of verdict) v === 'good' ? good++ : v === 'slow' ? slow++ : bad++;
+  const ms = snrs.filter((v) => v != null).sort((a, b) => a - b);
+  out.push(name.padEnd(20) + SPEED_ORDER.map((id) => `${Math.round(okp[id] * 100)}%`.padEnd(9)).join('') + `${ms.length ? ms[ms.length >> 1].toFixed(0) : '–'}`.padEnd(7) + recs.join(',').padEnd(16) + verdict.join(',') + ` (best ${best})`);
+  document.getElementById('out').textContent = out.join('\n');
+}
+out.push(`\nTOTAL good ${good} · too slow ${slow} · BAD (recommended a profile that fails) ${bad}`);
+document.getElementById('out').textContent = out.join('\n');
+</script></body></html>

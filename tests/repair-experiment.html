@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>Repair frames experiment</title></head>
+<body style="font-family: monospace; background:#111; color:#ddd">
+<pre id="out">running…</pre>
+<script type="module">
+// Does sending repair frames pay for its extra air time?
+// Simulates full deliveries: transmit, then resend (same plan as the app) until
+// the message is complete or 6 rounds pass. Each round costs a turnaround
+// (the receiver says by voice what is missing), modelled as TURNAROUND seconds.
+// Cells: delivered in 1st transmission % / mean time to deliver (s), failures count as 6 rounds.
+import { PROFILES, SR } from '../src/modem/profiles.js';
+import { modulate } from '../src/modem/modulator.js';
+import { demodulate } from '../src/modem/demodulator.js';
+import { toFrames, Assembler } from '../src/modem/message.js';
+import { simulate, DEFAULT_PARAMS } from '../src/channel/channel.js';
+
+const q = new URLSearchParams(location.search);
+const TRIALS = +(q.get('trials') || 8);
+const TURNAROUND = +(q.get('turn') || 10);
+const MAX_ROUNDS = 6;
+const profile = PROFILES[q.get('profile') || 'normal'];
+const bytes = new Uint8Array(+(q.get('bytes') || 240)).map((_, i) => (i * 73 + 11) & 0xff);
+
+const S = { ...DEFAULT_PARAMS, pttDelayMs: 150 };
+const scenarios = {
+  'edge 8km': { ...S, rangeKm: 8, doppler: 0.8, kFactor: 3 },
+  '10km slow fade': { ...S, rangeKm: 10, doppler: 0.3, kFactor: 0 },
+  '11km 1Hz K0': { ...S, rangeKm: 11, doppler: 1, kFactor: 0 },
+  '12km 3Hz K0': { ...S, rangeKm: 12, doppler: 3, kFactor: 0 },
+  'drop 20/min': { ...S, rangeKm: 3, doppler: 0.5, dropoutRate: 20, dropoutMs: 600 },
+};
+const ratios = [0, 0.25, 0.5, 1];
+
+function deliver(ratio, sc, seed) {
+  const frames = toFrames(bytes, 0x4242, profile, ratio);
+  const asm = new Assembler();
+  let time = 0;
+  let list = frames;
+  for (let round = 0; round < MAX_ROUNDS; round++) {
+    const { samples } = modulate(profile, list, { warmupMs: 400 });
+    time += samples.length / SR + (round ? TURNAROUND : 0);
+    const sim = simulate(samples, { ...sc, seed: seed + round * 7919 });
+    asm.add(demodulate(sim.rx, profile).frames.filter((f) => f.msgId === 0x4242));
+    if (asm.complete) return { rounds: round + 1, time };
+    const plan = asm.resendPlan(ratio);
+    list = plan === null ? frames : plan.map((i) => frames[i]);
+  }
+  return { rounds: Infinity, time: Infinity };
+}
+
+const lines = [`profile ${profile.name}, ${bytes.length} B (${Math.ceil(bytes.length / profile.payload)} data frames), turnaround ${TURNAROUND}s, ${TRIALS} trials`,
+  'cells: delivered in 1st transmission % / mean seconds to deliver (· = some never delivered in 6 rounds)', ''];
+lines.push('repair'.padEnd(10) + Object.keys(scenarios).map((k) => k.padStart(18)).join(''));
+for (const ratio of ratios) {
+  let row = `${Math.round(ratio * 100)}%`.padEnd(10);
+  for (const sc of Object.values(scenarios)) {
+    let first = 0, tsum = 0, fails = 0;
+    for (let t = 0; t < TRIALS; t++) {
+      const r = deliver(ratio, sc, 1000 + t * 104729);
+      if (r.rounds === 1) first++;
+      if (Number.isFinite(r.time)) tsum += r.time;
+      else fails++;
+    }
+    const mean = TRIALS - fails ? tsum / (TRIALS - fails) : NaN;
+    row += `${Math.round((first / TRIALS) * 100)}% / ${mean.toFixed(1)}s${fails ? '·' : ' '}`.padStart(18);
+  }
+  lines.push(row);
+  document.getElementById('out').textContent = lines.join('\n');
+  await new Promise((r) => setTimeout(r, 0));
+}
+lines.push('', 'DONE');
+document.getElementById('out').textContent = lines.join('\n');
+</script>
+</body>
+</html>

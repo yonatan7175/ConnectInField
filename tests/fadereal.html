@@ -1,0 +1,20 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"></head><body><pre id="out">running…</pre>
+<script type="module">
+// A real recording: every frame's own link estimate, the warm-up SNR and the recommendation.
+//   tests/run.sh 'tests/fadereal.html?rx=lq-robust&p=robust'
+import { SR, PROFILES } from '../src/modem/profiles.js';
+import { demodulate } from '../src/modem/demodulator.js';
+import { toRate } from '../src/dsp/audio-utils.js';
+import { warmupSnr, recommend, fadeStats, cn0ToSnr } from '../src/modem/linkquality.js';
+const q = new URLSearchParams(location.search);
+const p = PROFILES[q.get('p')];
+const raw = new Float32Array(await (await fetch(`/captures/${q.get('rx')}.f32`)).arrayBuffer());
+const x = toRate(raw, +(q.get('rate') || 48000), SR);
+const d = demodulate(x, p);
+const out = [`${q.get('rx')}: ${(x.length / SR).toFixed(1)} s, ${d.peaks.length} peaks, ${d.frames.filter((f) => f.ok).length} ok`];
+for (const pk of d.peaks) { const w = warmupSnr(x, pk, p.tones[p.tones.length >> 1]); out.push(`peak ${(pk / SR).toFixed(2)} s warm-up ${w ? w.snr.toFixed(1) : '–'}`); }
+for (const f of d.frames) out.push(`frame idx ${f.idx} ok ${f.ok} @${(f.pos / SR).toFixed(2)} own ${f.link?.cn0 != null ? cn0ToSnr(f.link.cn0).toFixed(1) : '?'} muted ${f.link ? (f.link.muted * 100).toFixed(1) : '?'}% metric ${f.metric}`);
+const fade = fadeStats(d.frames.filter((f) => f.ok).sort((a, b) => a.pos - b.pos));
+out.push('fade ' + JSON.stringify(fade));
+document.getElementById('out').textContent = out.join('\n');
+</script></body></html>

@@ -1,0 +1,79 @@
+# Builds the installable offline app on every push and offers it as a downloadable file.
+#
+#   - Runs the modem unit tests in headless Chrome (fails the build if any test fails).
+#   - Builds dist/ with tools/build.py, then checks in headless Chrome that it installs, works with
+#     the network gone, and takes an update (tests/offline_check.py).
+#   - Uploads it as "sheteh-app-<version>": Actions -> the run -> Artifacts. That zip holds the
+#     whole app; put it on any https host to install it on phones.
+#   - On a push to main of a public repository: publishes it to GitHub Pages, so phones install it
+#     straight from https://<user>.github.io/<repo>/. Needs Settings -> Pages -> Source set to
+#     "GitHub Actions" once. (Pages on a private repository needs a paid GitHub plan.)
+name: Build app
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Unit tests (headless Chrome)
+        run: |
+          python3 tools/devserver.py 8642 > /tmp/devserver.log 2>&1 &
+          for i in $(seq 30); do curl -sf -o /dev/null http://localhost:8642/ && break; sleep 1; done
+          out="$(tests/run.sh)"
+          echo "$out" | tail -40
+          echo "$out" | tail -1 | grep -q "ALL PASSED"
+
+      - name: Build
+        id: build
+        run: python3 tools/build.py
+
+      - name: Check the built app works offline (install, offline, update)
+        run: python3 tests/offline_check.py
+
+      - name: Upload the app as a file
+        uses: actions/upload-artifact@v4
+        with:
+          name: sheteh-app-${{ steps.build.outputs.version }}
+          path: dist/
+          retention-days: 90
+
+      - name: Prepare GitHub Pages
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.repository.private
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist/
+
+  pages:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.repository.private
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@v4

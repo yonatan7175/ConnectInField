@@ -1,0 +1,25 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"></head><body><pre id="out">running…</pre>
+<script type="module">
+// Per-frame link estimate (the profile's own metric) across a transmission: does it show fades?
+import { PROFILES } from '../src/modem/profiles.js';
+import { modulate } from '../src/modem/modulator.js';
+import { demodulate } from '../src/modem/demodulator.js';
+import { toFrames } from '../src/modem/message.js';
+import { simulate, DEFAULT_PARAMS } from '../src/channel/channel.js';
+import { cn0ToSnr } from '../src/modem/linkquality.js';
+let z = 7;
+const data = Uint8Array.from({ length: 600 }, () => ((z = (z * 1103515245 + 12345) >>> 0) >>> 16) & 255);
+const out = [];
+for (const id of ['normal', 'fast', 'robust', 'turbo']) {
+  const p = PROFILES[id];
+  const samples = modulate(p, toFrames(data, 0x55, p, 0), { warmupMs: 400 }).samples;
+  for (const [name, cp] of [['1 km', { rangeKm: 1, doppler: 0 }], ['3 km babble', { rangeKm: 3, doppler: 1, bgType: 'babble', bgLevel: -6 }], ['6 km', { rangeKm: 6, doppler: 1 }], ['9 km', { rangeKm: 9, doppler: 1 }], ['12 km', { rangeKm: 12, doppler: 1 }], ['room', { rangeKm: 1, doppler: 0, coupling: 'air', reverbDb: -10 }]]) {
+    for (let s = 1; s <= 2; s++) {
+      const d = demodulate(simulate(samples, { ...DEFAULT_PARAMS, ...cp, seed: s }).rx, p);
+      const v = d.frames.filter((f) => f.kind !== 'extra').map((f) => `${f.link?.cn0 != null ? cn0ToSnr(f.link.cn0).toFixed(0) : '?'}${f.ok ? '' : '✗'}/${f.link ? Math.round(f.link.muted * 100) : '?'}`);
+      out.push(`${id.padEnd(7)} ${name.padEnd(12)} s${s}  ${v.join(' ')}`);
+    }
+  }
+  document.getElementById('out').textContent = out.join('\n');
+}
+</script></body></html>

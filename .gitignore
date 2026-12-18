@@ -1,0 +1,15 @@
+# Raw test recordings from the phone and the server's test logs (large, and they may contain
+# room audio). They stay on disk; tests/calib.html etc. read them from here.
+captures/
+
+# Local Claude Code settings (per machine)
+.claude/settings.local.json
+
+__pycache__/
+*.pyc
+.DS_Store
+*.log
+
+# Build output of tools/build.py (the installable app); CI builds it from the sources
+dist/
+sheteh-app-*.zip
