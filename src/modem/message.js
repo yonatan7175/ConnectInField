@@ -221,6 +221,17 @@ export function extraFrames(bytes, msgId, profile, start, n) {
   return encodeRepair(blocks, n, start).map((blk, i) => packFrame({ msgId, idx: start + i, count: k, payload: blk, len: lastLen }, profile));
 }
 
+/**
+ * "Send N more": N NEW repair frames (any k frames rebuild the message, so the receiver
+ * only has to say how many it still needs, not which). Past the code's last row it falls
+ * back to the original frames.
+ */
+export function moreFrames(bytes, msgId, profile, from, n, allFrames) {
+  const list = extraFrames(bytes, msgId, profile, from, n);
+  for (let i = 0; list.length < n && i < allFrames.length; i++) list.push(allFrames[i]);
+  return list;
+}
+
 export class Assembler {
   constructor() {
     this.msgId = null;

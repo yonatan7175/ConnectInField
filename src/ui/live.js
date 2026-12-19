@@ -21,6 +21,9 @@ export class LiveMonitor {
     this.band = [300, 3000];
     this.tones = [];
     this.recording = null;
+    // false = no graphs (field mode): skips the spectrum and drawing, which cost a phone
+    // battery; level() still works.
+    this.visual = true;
   }
 
   /** Radio pass band and modem tones to mark on the histogram. */
@@ -86,7 +89,7 @@ export class LiveMonitor {
     this.running = true;
     const loop = () => {
       if (!this.running) return;
-      if (!this.frozen) this.draw();
+      if (!this.frozen && this.visual) this.draw();
       this.raf = requestAnimationFrame(loop);
     };
     loop();
@@ -156,6 +159,10 @@ export class LiveMonitor {
     this.colMax[c] = this.bMax;
     this.colRms[c] = Math.sqrt(this.bSq / this.bN);
     this.bMin = 1; this.bMax = -1; this.bSq = 0; this.bN = 0;
+    if (!this.visual) {
+      this.head = (c + 1) % this.ncol;
+      return;
+    }
     const { re, im, ring } = this;
     const w = hann(NFFT);
     const R = ring.length;
@@ -173,6 +180,20 @@ export class LiveMonitor {
       this.peak[k] = Math.max(db, this.peak[k] - 0.4);
     }
     this.head = (c + 1) % this.ncol;
+  }
+
+  /** Loudness of the last ~0.3 s: { rms, peak } in dBFS (0 = loudest the mic records). */
+  level() {
+    if (!this.running) return null;
+    let sq = 0, pk = 0;
+    const n = 15;
+    for (let i = 1; i <= n; i++) {
+      const c = (this.head - i + this.ncol) % this.ncol;
+      sq += this.colRms[c] * this.colRms[c];
+      pk = Math.max(pk, this.colMax[c], -this.colMin[c]);
+    }
+    const db = (x) => 20 * Math.log10(x + 1e-9);
+    return { rms: db(Math.sqrt(sq / n)), peak: db(pk) };
   }
 
   /** Columns in time order, oldest first. */

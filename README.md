@@ -1,7 +1,11 @@
 # Sheteh Lab: sending small files over a מ.ק 624 radio as sound
 
-A laptop lab for the data-over-radio modem: encode a message, turn it into
-tones, pass it through a simulated 624 channel, decode it, and see every step.
+A phone app and a laptop lab for the data-over-radio modem: encode a message, turn it
+into tones, pass it through a 624 (real or simulated), decode it, and see every step.
+
+The app opens in **field mode**, the simple version for soldiers. The **development
+mode** switch at the bottom of every page (kept on the device; `?dev` opens it once)
+turns on the full lab described below.
 
 ## Run
 
@@ -14,7 +18,21 @@ python3 tools/build.py && python3 tests/offline_check.py   # installable offline
 #   /tests/repair-experiment.html?profile=normal&trials=10  repair frames, full delivery incl. resends
 ```
 
-## Pages
+## Field mode (default)
+
+Two pages, everything real (speaker and microphone, no simulation). `src/ui/field.js`.
+
+| Page | What is on it |
+|---|---|
+| **📤 שליחה** | The message (sick list / text / small file; the draft is kept on the device, blank rows are skipped, a personal number that is not 7 digits is flagged); 4 speed buttons with the air time of *this* message under each; one big **שדר** button with a progress bar; then the message code and "the receiver asked for N more" (sends N new repair frames) |
+| **📥 קליטה** | One big **listen** button; a microphone level bar; receive progress; the sentence to say over the radio when frames are missing; received messages (kept on the device, last 30) with **copy** (a sick list copies as a tab-separated table); the next-profile recommendation |
+
+Fixed in field mode: repair frames 25%, warm-up 400 ms (changed only in development mode). Also:
+the screen is kept awake while sending or listening (Wake Lock), iPhone audio plays even with
+the silent switch on (`navigator.audioSession`), the microphone monitor skips its spectrum
+and graphs (battery), and no simulation runs at start-up.
+
+## Development mode pages
 
 | Page | For |
 |---|---|
@@ -71,7 +89,7 @@ python3 tests/offline_check.py    # headless Chrome: install, go offline, send +
 | `modulator.js` / `demodulator.js` | Tones and chirp sync / sync search, timing, equalization, decoding |
 | `message.js` | Compact sick-list encoding, Hebrew 1-byte code page, deflate, reassembly |
 | `src/channel/` | The 624 channel simulator (FM threshold, squelch, fading, noises...) |
-| `src/ui/` | The lab UI (`live.js` = live microphone monitor) |
+| `src/ui/` | The UI: `app.js` = the lab and the mode switch, `field.js` = field mode, `live.js` = live microphone monitor, `editor.js` = message editor |
 
 ## Model assumptions (to check against a real 624)
 

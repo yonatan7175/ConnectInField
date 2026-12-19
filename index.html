@@ -7,26 +7,87 @@
 <link rel="stylesheet" href="css/style.css">
 </head>
 <body>
+<script>
+  // Field mode before the first paint, so the development pages never flash on a phone.
+  try { if (!/[?&]dev\b/.test(location.search) && localStorage.getItem('sheteh.mode') !== 'dev') document.body.classList.add('field'); } catch (e) { document.body.classList.add('field'); }
+</script>
 <header class="top">
   <div class="brand">
     <span class="logo">◉</span>
     <div>
       <h1>Sheteh <span class="he">· העברת קבצים בקשר</span></h1>
-      <div class="sub">מודם קולי + סימולציה של מ"ק 624</div>
+      <div class="sub dev-only">מודם קולי + סימולציה של מ"ק 624</div>
     </div>
   </div>
-  <nav class="nav" id="nav">
+  <nav class="nav fnav field-only" id="fnav">
+    <a href="#tx" data-page="tx">📤 שליחה</a>
+    <a href="#rx" data-page="rx">📥 קליטה</a>
+  </nav>
+  <nav class="nav dev-only" id="nav">
     <a href="#send" data-page="send"><b>1</b> שליחה</a>
     <a href="#channel" data-page="channel"><b>2</b> מעבדת תווך</a>
     <a href="#compare" data-page="compare"><b>3</b> השוואה</a>
     <a href="#live" data-page="live"><b>4</b> שמע חי</a>
     <a href="#guide" data-page="guide" class="guide-link">? מדריך</a>
   </nav>
-  <div class="top-actions">
+  <div class="top-actions dev-only">
     <label class="chk" title="שולח מחדש אוטומטית בכל שינוי"><input type="checkbox" id="auto" checked> אוטומטי</label>
     <button id="transmit" class="primary">▶ שלח</button>
   </div>
 </header>
+
+<!-- ======================= FIELD MODE: SEND ======================= -->
+<section class="page fpage" data-page="tx" hidden>
+  <section class="card">
+    <h2><span class="step">1</span> מה שולחים</h2>
+    <div id="fEditor"></div>
+    <div id="fWarn" class="fwarn" hidden></div>
+  </section>
+  <section class="card">
+    <h2><span class="step">2</span> באיזו מהירות</h2>
+    <div id="fProfiles" class="fprofiles"></div>
+  </section>
+  <section class="card fsend">
+    <h2><span class="step">3</span> שידור</h2>
+    <ol class="fsteps">
+      <li>מצמידים את הרמקול של הטלפון למיקרופון של הקשר</li>
+      <li>לוחצים <b>PTT</b> ומחזיקים</li>
+      <li>לוחצים <b>שדר</b>, ומשחררים PTT רק כשכתוב "נשלח"</li>
+    </ol>
+    <button id="fSend" class="primary huge">🔊 שדר</button>
+    <div class="fbar" id="fTxBar" hidden><i></i></div>
+    <div id="fTxStatus" class="status idle"></div>
+    <button id="fStop" class="small" hidden>■ עצור</button>
+    <div id="fMore" class="fmore" hidden>
+      <div class="fcode">קוד הודעה <span class="code" id="fCode"></span></div>
+      <div class="fmore-row">
+        <span>המקבל ביקש עוד</span>
+        <span class="stepper"><button data-d="-1" aria-label="פחות">−</button><output id="fMoreN">2</output><button data-d="1" aria-label="יותר">+</button></span>
+        <button id="fMoreBtn" class="accent">⟳ שלח עוד</button>
+      </div>
+      <button id="fAgain" class="small ghost">שלח שוב את כל ההודעה</button>
+    </div>
+    <div class="hint">ווליום מלא. באייפון: מתג השקט כבוי. המסך נשאר דולק עד סוף השידור.</div>
+  </section>
+</section>
+
+<!-- ======================= FIELD MODE: LISTEN ======================= -->
+<section class="page fpage" data-page="rx" hidden>
+  <section class="card frx">
+    <p class="fintro">מצמידים את המיקרופון של הטלפון לרמקול של הקשר. לא צריך לבחור מהירות: הטלפון מזהה לבד.</p>
+    <button id="fListen" class="primary huge">🎙 התחל להאזין</button>
+    <div class="flevel" id="fLevel" hidden><span>מיקרופון</span><div class="fbar"><i></i></div><span id="fLevelTxt"></span></div>
+    <div class="fbar" id="fRxBar" hidden><i></i></div>
+    <div id="fRxStatus" class="status idle"></div>
+    <div id="fAsk" class="rx-ask" hidden></div>
+    <div id="fRec" class="rec" hidden></div>
+    <div class="hint">השאירו את האפליקציה פתוחה. אם המסך ננעל, ההאזנה נעצרת.</div>
+  </section>
+  <section class="card" id="fInboxCard" hidden>
+    <div class="card-head"><h2>הודעות שהתקבלו</h2><button id="fClear" class="small ghost">מחק הכול</button></div>
+    <div id="fInbox"></div>
+  </section>
+</section>
 
 <!-- ======================= 1. SEND ======================= -->
 <section class="page" data-page="send">
@@ -256,23 +317,43 @@
 <!-- ======================= 5. GUIDE (Hebrew) ======================= -->
 <section class="page guide" data-page="guide" hidden>
   <article>
-    <h1>מדריך למעבדת Sheteh</h1>
-    <p class="lead">האתר הזה הוא מעבדה במחשב. היא בודקת אם אפשר להעביר הודעה קטנה, למשל דוח חולים, דרך מכשיר קשר מ"ק 624, באמצעות צלילים. לא צריך מכשיר קשר כדי להשתמש בה: המכשיר, המרחק והרעשים מדומים במחשב.</p>
+    <h1>מדריך Sheteh</h1>
+    <p class="lead">Sheteh מעבירה הודעה קטנה, למשל דוח חולים, דרך מכשיר קשר מ"ק 624, באמצעות צלילים. יש לה שני מצבים: <b>מצב שטח</b>, האפליקציה הפשוטה לחיילים (ברירת המחדל), ו<b>מצב פיתוח</b>, מעבדה שבה המכשיר, המרחק והרעשים מדומים במחשב, עם כל הגרפים וההגדרות. עוברים בין המצבים במתג <b>"מצב פיתוח"</b> בתחתית כל דף.</p>
 
     <nav class="toc">
+      <a href="#g-field">מצב שטח</a>
       <a href="#g-idea">הרעיון</a>
       <a href="#g-words">מושגים</a>
       <a href="#g-start">הפעלה</a>
       <a href="#g-install">התקנה בטלפון</a>
-      <a href="#g-send">1 · שליחה</a>
-      <a href="#g-channel">2 · מעבדת תווך</a>
-      <a href="#g-compare">3 · השוואה</a>
-      <a href="#g-live">4 · שמע חי</a>
+      <a href="#g-send">פיתוח 1 · שליחה</a>
+      <a href="#g-channel">פיתוח 2 · מעבדת תווך</a>
+      <a href="#g-compare">פיתוח 3 · השוואה</a>
+      <a href="#g-live">פיתוח 4 · שמע חי</a>
       <a href="#g-real">ניסוי אמיתי</a>
       <a href="#g-tips">בעיות נפוצות</a>
       <a href="#g-limits">מה מדומה</a>
       <a href="#g-inside">מאחורי הקלעים</a>
     </nav>
+
+    <h2 id="g-field">מצב שטח: שליחה וקליטה</h2>
+    <p>זה מה שנפתח כברירת מחדל. שני דפים בלבד, <b>📤 שליחה</b> ו-<b>📥 קליטה</b>, והכול בהם אמיתי: השליחה משמיעה את ההודעה ברמקול, והקליטה מקשיבה למיקרופון. אין סימולציה.</p>
+    <p><b>שליחה</b></p>
+    <ol>
+      <li><b>מה שולחים:</b> דוח חולים (שורה לכל חייל), טקסט חופשי או קובץ קטן. מה שמקלידים נשמר בטלפון, כך שרענון או מסך שננעל לא מוחקים אותו. שורות ריקות לא נשלחות, ומספר אישי שאינו 7 ספרות מסומן באדום, כי הוא יגיע שגוי.</li>
+      <li><b>באיזו מהירות:</b> ארבעה כפתורים, מהאיטי והעמיד לרעש ועד המהיר: <b>חסין</b> (קשר חלש או רועש), <b>רגיל</b> (מומלץ ברוב המקרים), <b>מהיר</b> (קשר טוב) ו<b>טורבו</b> (קשר חזק בלבד). מתחת לכל כפתור כתוב כמה זמן ייקח לשדר את ההודעה הזאת. ההודעה הקטנה ביותר לא תמיד מהירה יותר בטורבו, כי המסגרות שלו ארוכות. הבחירה האחרונה נשמרת.</li>
+      <li><b>שידור:</b> מצמידים את הרמקול של הטלפון למיקרופון של הקשר, לוחצים <b>PTT</b> ומחזיקים, ולוחצים <b>שדר</b>. פס ההתקדמות מראה כמה שניות נשארו. משחררים PTT רק כשכתוב <span class="c-ok">✔ נשלח</span>.</li>
+      <li><b>אם המקבל ביקש עוד:</b> אחרי השידור מופיע <b>קוד ההודעה</b> (למשל <span class="code">3F2A</span>) ושורה "המקבל ביקש עוד [2] מסגרות". המקבל אומר בקשר כמה, מכוונים את המספר ב-− / +, לוחצים PTT ו<b>שלח עוד</b>. נשלחות מסגרות רזרביות חדשות, וכל אחת מהן עוזרת, לא משנה אילו מסגרות אבדו.</li>
+    </ol>
+    <p><b>קליטה</b></p>
+    <ol>
+      <li>מצמידים את המיקרופון של הטלפון לרמקול של הקשר ולוחצים <b>התחל להאזין</b>, <b>לפני</b> שהשולח מתחיל. לא צריך לבחור מהירות: הטלפון מזהה לבד.</li>
+      <li>הפס "מיקרופון" מראה שהטלפון שומע משהו. כשמגיע שידור כתוב "קולט הודעה… 2 מתוך 3", עם פס התקדמות.</li>
+      <li>אם השידור נגמר וחסר משהו, מופיע משפט מוכן להגיד בקשר, למשל <b>"קוד 3F2A, תשלח עוד 2"</b>. כשהמסגרות הנוספות מגיעות, ההודעה נשלמת.</li>
+      <li>ההודעות שהתקבלו נשמרות בטלפון (30 האחרונות). <b>העתק</b> מעתיק אותן כטקסט, ודוח חולים מועתק כטבלה שאפשר להדביק באקסל. <b>מחק הכול</b> מוחק אותן מהטלפון.</li>
+      <li>אחרי כל שידור מופיעה גם המלצה למהירות של ההודעה הבאה, עם משפט להגיד לשולח, למשל "תעבור לטורבו".</li>
+    </ol>
+    <p><b>שימו לב:</b> ווליום מלא בטלפון השולח, ובאייפון מתג השקט כבוי. בזמן שידור או האזנה המסך נשאר דולק; אם הוא בכל זאת ננעל, ההאזנה נעצרת. מספר המסגרות הרזרביות (25%) וצליל החימום (<bdi dir="ltr">400 ms</bdi>) קבועים, ומשנים אותם רק במצב פיתוח.</p>
 
     <h2 id="g-idea">הרעיון בקצרה</h2>
     <p>במקום להקריא רשימה ארוכה בקשר ולטעות בספרות, הטלפון הופך את הקובץ לצלילים. הצלילים עוברים במכשיר הקשר כמו דיבור רגיל, והטלפון בצד השני הופך אותם בחזרה לקובץ. בדרך קורים כמה דברים:</p>
@@ -297,7 +378,7 @@
     </dl>
 
     <h2 id="g-start">הפעלה</h2>
-    <p>בתיקיית הפרויקט מריצים <code dir="ltr">./serve.sh</code> ופותחים בדפדפן (Chrome מומלץ) את <code dir="ltr">http://localhost:8642</code>. למעלה יש 5 לשוניות. משמאל יש את כפתור <b>שלח</b>, ולידו <b>אוטומטי</b>: כשהוא מסומן, כל שינוי שולח את ההודעה מחדש אוטומטית, ואפשר לראות מיד מה השתנה.</p>
+    <p>בתיקיית הפרויקט מריצים <code dir="ltr">./serve.sh</code> ופותחים בדפדפן (Chrome מומלץ) את <code dir="ltr">http://localhost:8642</code>. האתר נפתח במצב שטח; מדליקים את המתג <b>"מצב פיתוח"</b> בתחתית הדף (או פותחים <code dir="ltr">http://localhost:8642/?dev</code>). במצב פיתוח יש למעלה 5 לשוניות. משמאל יש את כפתור <b>שלח</b>, ולידו <b>אוטומטי</b>: כשהוא מסומן, כל שינוי שולח את ההודעה מחדש אוטומטית, ואפשר לראות מיד מה השתנה.</p>
 
     <h2 id="g-install">התקנה בטלפון, לעבודה בלי אינטרנט</h2>
     <p>אפשר לשמור את האפליקציה על הטלפון. אחרי התקנה אחת היא נפתחת מסמל במסך הבית ועובדת <b>בלי אינטרנט ובלי מחשב</b>, כולל מיקרופון ורמקול. צריך רשת רק בפעם הראשונה, וכשרוצים לקבל גרסה חדשה.</p>
@@ -315,7 +396,7 @@
       <li>לפיתוח: <code dir="ltr">python3 tools/build.py</code> בונה את הגרסה המותקנת לתיקייה <code dir="ltr">dist/</code>. ב-GitHub היא נבנית אוטומטית בכל דחיפה, ואפשר להוריד אותה כקובץ (Actions ← הריצה ← Artifacts).</li>
     </ul>
 
-    <h2 id="g-send">דף 1: שליחה</h2>
+    <h2 id="g-send">מצב פיתוח, דף 1: שליחה</h2>
     <p>הדף הבסיסי. עונה על השאלה "האם ההודעה עברה?". למעלה בוחרים מצב: <b>סימולציה</b> (הכול במחשב אחד, דרך 624 מדומה) או <b>שידור אמיתי ברמקול</b> (ראו <a href="#g-real">ניסוי אמיתי</a>). במצב סימולציה עוברים לפי המספרים:</p>
     <ol class="steps">
       <li><b>מה שולחים:</b> בוחרים <i>דוח חולים</i> (טבלה עם מ.א, שם, סטטוס והערה), <i>טקסט חופשי</i> או <i>קובץ</i> קטן. "30 לדוגמה" ממלא 30 חיילים לדוגמה. מתחת רואים כמה ההודעה שוקלת וכמה זמן שידור היא תיקח בכל פרופיל.</li>
@@ -326,7 +407,7 @@
     </ol>
     <p>הכפתורים <b>השמע ששודר</b> ו-<b>השמע שנקלט</b> משמיעים את הצליל ששודר ואת מה שנקלט אחרי המכשיר המדומה. כדאי לשמוע את ההבדל.</p>
 
-    <h2 id="g-channel">דף 2: מעבדת תווך</h2>
+    <h2 id="g-channel">מצב פיתוח, דף 2: מעבדת תווך</h2>
     <p>כאן מבינים <b>למה</b> משהו נכשל. בצד ימין יש את כל ההגדרות של הדרך בין שני הטלפונים, ובמרכז את מה שקרה לצליל.</p>
     <h3>ההגדרות (בצד)</h3>
     <ul>
@@ -356,10 +437,10 @@
       <li><b>הורדות:</b> <b>TX.wav</b> ו-<b>RX.wav</b> שומרים את הצלילים כקובץ, למשל כדי להשמיע אותם בטלפון או במכשיר אמיתי.</li>
     </ul>
 
-    <h2 id="g-compare">דף 3: השוואה</h2>
+    <h2 id="g-compare">מצב פיתוח, דף 3: השוואה</h2>
     <p>עונה על השאלה "איזה פרופיל הכי טוב בתנאים האלה?". בוחרים פרמטר לשנות, למשל מרחק, ולוחצים <b>הרץ השוואה</b>. האתר מנסה כל פרופיל כמה פעמים בכל ערך, ומצייר את הסיכוי שההודעה כולה תגיע <b>בשידור אחד</b>, בלי שליחה חוזרת. כל שאר ההגדרות נלקחות מדף 2.</p>
 
-    <h2 id="g-live">דף 4: שמע חי</h2>
+    <h2 id="g-live">מצב פיתוח, דף 4: שמע חי</h2>
     <p>כאן עובדים עם <b>מיקרופון אמיתי</b>. לוחצים <b>התחל האזנה</b> ומאשרים לדפדפן גישה למיקרופון.</p>
     <ul>
       <li><b>לחץ קול בזמן:</b> 10 השניות האחרונות. ±1 זה הכי חזק שהמיקרופון יכול להקליט. אדום = קליפינג, וצריך להנמיך.</li>
@@ -869,7 +950,11 @@
   </article>
 </section>
 
-<footer class="foot">מודם: M-FSK עם קבוצות צלילים מתחלפות ו-OFDM (טורבו), קוד קונבולוציה K=7 r½ עם Viterbi רך, שזירה, CRC-32 לכל מסגרת, מסגרות רזרביות Reed-Solomon, סנכרון בשריקה. הערוץ בדפים 1–3 הוא סימולציה; עוד צריך למדוד 624 אמיתי.</footer>
+<footer class="foot">
+  <label class="devswitch" title="מצב פיתוח: מעבדת התווך, סימולציה, גרפים וכל ההגדרות"><input type="checkbox" id="devToggle"><span class="knob"></span> מצב פיתוח</label>
+  <a class="foot-guide" href="#guide">מדריך</a>
+  <span class="dev-only">מודם: M-FSK עם קבוצות צלילים מתחלפות ו-OFDM (טורבו), קוד קונבולוציה K=7 r½ עם Viterbi רך, שזירה, CRC-32 לכל מסגרת, מסגרות רזרביות Reed-Solomon, סנכרון בשריקה. הערוץ בדפים 1–3 הוא סימולציה; עוד צריך למדוד 624 אמיתי.</span>
+</footer>
 <script type="module" src="src/ui/app.js"></script>
 </body>
 </html>

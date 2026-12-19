@@ -116,8 +116,8 @@ OFFLINE_JS = r"""(async () => {
   const base = location.href.split('#')[0].replace(/[^/]*$/, '');
   out.controlled = !!navigator.serviceWorker.controller;
   out.version = document.querySelector('meta[name="sheteh-version"]')?.content;
-  out.profiles = document.querySelectorAll('#profiles .profile').length;
-  out.send = (document.getElementById('sendMetrics')?.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 90);
+  out.field = document.body.classList.contains('field') && !document.querySelector('[data-page=tx]').hidden;
+  out.profiles = document.querySelectorAll('#fProfiles .fprof').length;
   try {
     const ctx = new AudioContext();
     await ctx.audioWorklet.addModule(base + 'src/ui/capture-worklet.js');
@@ -177,7 +177,7 @@ def main():
         cdp = CDP(next(p for p in pages if p["type"] == "page")["webSocketDebuggerUrl"])
 
         # 1. first visit, online: the service worker stores the app
-        cdp.call("Page.navigate", url=url + "#send")
+        cdp.call("Page.navigate", url=url)
         ready = cdp.wait_js("navigator.serviceWorker.ready.then(() => !!navigator.serviceWorker.controller)", 40)
         cached = cdp.js("caches.keys().then(async (k) => k.length ? (await (await caches.open(k[0])).keys()).length : 0)")
         check(bool(ready), "first visit: app stored on the device", f"{cached} files cached")
@@ -191,11 +191,15 @@ def main():
         except Exception:
             pass
         cdp.call("Page.reload", ignoreCache=True)
-        cdp.wait_js("document.readyState === 'complete' && document.querySelectorAll('#profiles .profile').length > 0", 30)
-        cdp.wait_js("(document.getElementById('sendMetrics')?.innerText || '').includes('/')", 30)
+        cdp.wait_js("document.readyState === 'complete' && document.querySelectorAll('#fProfiles .fprof').length > 0", 30)
         r = cdp.js(OFFLINE_JS)
-        check(r["controlled"] and r["profiles"] == 4, "offline: app opens", f"version {r['version']}, {r['profiles']} speed profiles")
-        check("/" in r["send"], "offline: simulated send runs", r["send"])
+        check(r["controlled"] and r["field"] and r["profiles"] == 4, "offline: app opens in field mode",
+              f"version {r['version']}, {r['profiles']} speed buttons")
+        # development mode: the switch at the bottom, then the lab's first simulated send
+        cdp.js("document.getElementById('devToggle').click(), true")
+        send = cdp.wait_js("location.hash === '#send' && (document.getElementById('sendMetrics')?.innerText || '').includes('/')"
+                           " && document.getElementById('sendMetrics').innerText.replace(/\\s+/g, ' ').trim().slice(0, 90)", 30)
+        check(bool(send), "offline: development mode and simulated send run", send or "no result")
         check(r["worklet"] == "ok", "offline: microphone capture worklet loads", r["worklet"])
         check(r["worker"] == "decoded", "offline: receiver worker decodes a transmission", r["worker"])
 

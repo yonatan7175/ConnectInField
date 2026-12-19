@@ -245,7 +245,7 @@ body.mode-real .seg button[data-mode=real].active { background: #7a3b12; }
 #realStatus { font-size: 17px; margin-bottom: 10px; }
 .rx-panel #rxState { font-size: 18px; margin: 8px 0 10px; }
 .rx-ask { margin-top: 12px; padding: 12px 16px; border-radius: 10px; background: rgba(255,209,102,.12); border: 1px solid rgba(255,209,102,.5); font-size: 17px; }
-.rx-ask b { font-size: 22px; direction: ltr; unicode-bidi: isolate; }
+.rx-ask b { font-size: 22px; unicode-bidi: isolate; }
 .rec { margin-top: 12px; padding: 10px 14px; border-radius: 10px; background: rgba(76,201,240,.08); border: 1px solid rgba(76,201,240,.4); }
 .rec.change { background: rgba(6,214,160,.1); border-color: rgba(6,214,160,.55); }
 .rec.weak { background: rgba(239,71,111,.1); border-color: rgba(239,71,111,.55); }
@@ -277,3 +277,89 @@ body.mode-real .seg button[data-mode=real].active { background: #7a3b12; }
 .update-bar { position: sticky; top: 0; z-index: 20; display: flex; gap: 10px; align-items: center; justify-content: center; flex-wrap: wrap; padding: 8px 14px; background: #1b2a55; border-bottom: 1px solid var(--accent); }
 .update-bar button { padding: 5px 12px; }
 .foot-version { margin-top: 4px; }
+
+/* ---------- Field mode (default): the simple app ---------- */
+body.field .dev-only, body:not(.field) .field-only { display: none !important; }
+.fpage { max-width: 640px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
+.fpage [hidden] { display: none !important; }
+.fpage .card { padding: 14px 14px 16px; }
+.fpage h2 { font-size: 15px; text-transform: none; letter-spacing: 0; color: #dfe6ee; }
+.fnav a { font-size: 15px; padding: 8px 18px; }
+body.field .top { padding: 8px 12px; }
+body.field .logo { font-size: 22px; }
+.fprofiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.fprof { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 10px 4px; border-radius: 10px; text-align: center; }
+.fprof b { font-size: 17px; }
+.fprof span { font-size: 11.5px; color: var(--dim); line-height: 1.25; }
+.fprof em { font-style: normal; font-family: var(--mono); font-size: 12.5px; color: #aeb9c6; margin-top: 2px; direction: rtl; }
+.fprof.active { background: #22304a; border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+.fprof.active b { color: #fff; }
+@media (max-width: 480px) { .fprofiles { grid-template-columns: repeat(2, 1fr); } }
+.fsteps { margin: 0 0 12px; padding-right: 22px; line-height: 1.9; font-size: 14px; color: #c6cfd9; }
+button.huge { width: 100%; padding: 18px; font-size: 21px; border-radius: 12px; margin-bottom: 10px; }
+button.huge.listening { background: #7a2a2d; border-color: #b8484c; }
+.fpage .status { font-size: 17px; min-height: 1.5em; }
+.fpage .status:empty { display: none; }
+.fpage .status.idle { font-size: 14px; font-weight: 500; }
+/* iPhone zooms the page into any input under 16px: keep field inputs at 16px. */
+.fpage input, .fpage select, .fpage textarea { font-size: 16px; }
+.fpage table.sl td input, .fpage table.sl td select { width: 100%; padding: 6px 5px; }
+.fpage table.sl .pn { min-width: 6.5em; }
+.fpage table.sl td:nth-child(2) input { min-width: 7em; }
+.fbar { height: 10px; background: #0a0e13; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; margin: 2px 0 10px; }
+.fbar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .2s linear; }
+.flevel { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; font-size: 12px; color: var(--dim); }
+.flevel .fbar { flex: 1; height: 8px; margin: 0; }
+.flevel i { transition: width .1s; }
+.flevel i.ok { background: var(--ok); } .flevel i.bad { background: var(--bad); } .flevel i.dim { background: #3a4d63; }
+#fLevelTxt { min-width: 4.5em; }
+#fStop { margin: 4px 0 8px; }
+.fmore { margin: 10px 0 8px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--panel2); }
+.fcode { font-size: 15px; margin-bottom: 10px; }
+.fcode .code { font-size: 18px; }
+.fmore-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 15px; margin-bottom: 8px; }
+.fmore-row #fMoreBtn { font-size: 15px; padding: 8px 16px; }
+.stepper { display: inline-flex; align-items: center; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.stepper button { border: 0; border-radius: 0; padding: 6px 14px; font-size: 18px; line-height: 1; }
+.stepper output { min-width: 2.2em; text-align: center; font-family: var(--mono); font-size: 18px; }
+.fwarn { margin-top: 8px; color: var(--warn); font-size: 13px; }
+.fintro { margin: 0 0 12px; font-size: 14px; color: #c6cfd9; }
+.fmsg { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin-bottom: 10px; }
+.fmsg.new { border-color: var(--ok); box-shadow: 0 0 0 1px var(--ok) inset; }
+.fmsg.failed { border-color: rgba(255,90,95,.5); }
+.fmsg-head { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; margin-bottom: 8px; font-size: 13px; color: var(--dim); }
+.fmsg-head b { color: var(--ok); font-size: 14px; }
+.fmsg.failed .fmsg-head b { color: var(--bad); }
+.fmsg-head button { margin-inline-start: auto; }
+.fmsg .dec-text { font-size: 15px; white-space: pre-wrap; }
+.fmsg table.sl td { padding: 3px 6px; text-align: right; }
+.fmsg .missing { color: var(--bad); }
+.fpage table.sl input.pn:not(:placeholder-shown):invalid { border-color: var(--bad); color: var(--bad); }
+.fpage .sl-wrap { max-height: 320px; }
+.fpage textarea { font-size: 15px; }
+/* footer: dev-mode switch */
+.foot { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: center; padding: 10px 14px 24px; }
+body.field .foot { justify-content: center; }
+.foot-guide { color: var(--dim); }
+.devswitch { display: inline-flex; align-items: center; gap: 7px; cursor: pointer; user-select: none; white-space: nowrap; position: relative; }
+.devswitch input { position: absolute; opacity: 0; width: 0; height: 0; }
+.devswitch .knob { position: relative; width: 32px; height: 18px; border-radius: 9px; background: #223042; border: 1px solid var(--line); transition: background .15s; }
+.devswitch .knob::after { content: ''; position: absolute; top: 2px; right: 2px; width: 12px; height: 12px; border-radius: 50%; background: #aeb9c6; transition: right .15s; }
+.devswitch input:checked + .knob { background: var(--accent); }
+.devswitch input:checked + .knob::after { right: 16px; background: #fff; }
+.devswitch input:focus-visible + .knob { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* Sick list on a phone: one small card per soldier (number + name, then status + note). */
+@media (max-width: 560px) {
+  .fpage table.sl thead { display: none; }
+  .fpage table.sl tbody tr { display: grid; grid-template-columns: 7.2em 1fr 2em; grid-template-areas: "pn name x" "st note note"; gap: 4px; padding: 6px 4px; border-top: 1px solid #1a2430; }
+  .fpage table.sl tbody td { border: 0; padding: 0; }
+  .fpage table.sl tbody td:nth-child(1) { grid-area: pn; }
+  .fpage table.sl tbody td:nth-child(2) { grid-area: name; }
+  .fpage table.sl tbody td:nth-child(3) { grid-area: st; }
+  .fpage table.sl tbody td:nth-child(4) { grid-area: note; }
+  .fpage table.sl tbody td:nth-child(5) { grid-area: x; display: grid; place-items: center; }
+  .fpage table.sl tbody input, .fpage table.sl tbody select { background: #0d131a; border: 1px solid var(--line); border-radius: 6px; min-width: 0; }
+  .fpage table.sl .pn, .fpage table.sl td:nth-child(2) input { min-width: 0; }
+  .fpage table.sl button.x { font-size: 20px; }
+  .fpage .sl-wrap { max-height: 380px; overflow-x: hidden; }
+}

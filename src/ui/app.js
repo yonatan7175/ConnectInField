@@ -2,7 +2,7 @@
 import { SR, PROFILES, PROFILE_LIST } from '../modem/profiles.js';
 import { modulate } from '../modem/modulator.js';
 import { demodulate, SYNC_THRESHOLD } from '../modem/demodulator.js';
-import { encodeMessage, decodeMessage, toFrames, extraFrames, Assembler, repairCount } from '../modem/message.js';
+import { encodeMessage, decodeMessage, toFrames, moreFrames, Assembler, repairCount } from '../modem/message.js';
 import { simulate, rangeToCnr, audioSnr, FM_THRESHOLD_DB, SQUELCH_DB } from '../channel/channel.js';
 import { encodeWav, toRate } from '../dsp/audio-utils.js';
 import {
@@ -13,6 +13,7 @@ import { buildEditor, renderContent } from './editor.js';
 import { BACKGROUNDS } from '../channel/noise.js';
 import { LiveMonitor } from './live.js';
 import { warmupSnr, recommend, fadeStats } from '../modem/linkquality.js';
+import { initField } from './field.js';
 
 
 const $ = (id) => document.getElementById(id);
@@ -239,16 +240,6 @@ $('modeSeg').onclick = (e) => {
   if (b) setMode(b.dataset.mode);
 };
 
-/**
- * "Send N more": N NEW repair frames (any k frames rebuild the message, so the receiver
- * only has to say how many it still needs, not which). Nothing received: send all again.
- */
-function moreFrames(bytes, msgId, profile, from, n, allFrames) {
-  const list = extraFrames(bytes, msgId, profile, from, n);
-  // The code has 256 rows; past that, fall back to the original frames.
-  for (let i = 0; list.length < n && i < allFrames.length; i++) list.push(allFrames[i]);
-  return list;
-}
 async function resendMissing() {
   if (!state.asm || state.busy) return;
   const n = state.asm.askFor(state.txRepair);
@@ -834,6 +825,7 @@ async function decodeReal(x, source, profile = state.profile) {
   renderAll();
 }
 
+let field = null; // field mode (the simple app), set up below
 const monitor = new LiveMonitor({
   strip: $('liveStrip'), scope: $('liveScope'), bars: $('liveBars'), waterfall: $('liveWater'), readout: $('liveReadout'),
   onState: () => {
@@ -842,6 +834,7 @@ const monitor = new LiveMonitor({
     $('liveFreeze').disabled = !monitor.running;
     $('liveRec').textContent = monitor.recording ? '■ עצור ופענח' : '● הקלט ופענח';
     $('liveFreeze').textContent = monitor.frozen ? '▶ המשך' : '❚❚ הקפא';
+    field?.onMonitorState();
   },
 });
 const setGuides = () => monitor.setGuides([state.params.lowCut, state.params.highCut], state.profile.tones);
@@ -884,6 +877,7 @@ const receiver = (() => {
 monitor.onSamples = (d, rate) => receiver.push(d, rate);
 
 function renderRx(st = receiver.status()) {
+  field?.onRxStatus(st);
   const el = $('rxState');
   const ask = $('rxAsk');
   ask.hidden = true;
@@ -917,9 +911,12 @@ function renderRx(st = receiver.status()) {
 
 async function onRxMessage(m) {
   received.unshift(m);
+  if (received.length > 20) received.length = 20; // each one keeps its audio
   renderRxList();
-  // Show the received audio in the Channel lab too.
-  await decodeReal(m.audio, `הודעה ${msgCode(m.msgId)}`, m.profile);
+  field?.onRxMessage(m);
+  // Show the received audio in the Channel lab too. Not in field mode: it decodes the whole
+  // recording again on the main thread, which a phone feels.
+  if (uiMode === 'dev') await decodeReal(m.audio, `הודעה ${msgCode(m.msgId)}`, m.profile);
 }
 
 function renderRxList() {
@@ -952,10 +949,16 @@ $('rxClear').onclick = () => {
 };
 setInterval(() => monitor.running && renderRx(), 500);
 
+field = initField({
+  play, stopPlayback, ac, monitor, receiver, showRec, msgCode, micErrorHtml,
+  settings: () => ({ repair: state.repair, warmupMs: state.warmupMs }),
+});
+
 /** Plain-language explanation of why the microphone could not start. */
 function micErrorHtml(e) {
   const name = e?.name || '';
-  const open = `<br><span class="mini">פתחו את האתר בדפדפן Chrome רגיל בכתובת <span class="code">http://localhost:${location.port || 80}/#live</span> ואשרו מיקרופון.</span>`;
+  const page = uiMode === 'dev' ? '#live' : '#rx';
+  const open = `<br><span class="mini">פתחו את האתר בדפדפן Chrome רגיל בכתובת <span class="code">http://localhost:${location.port || 80}/${page}</span> ואשרו מיקרופון.</span>`;
   if (!window.isSecureContext || !navigator.mediaDevices) {
     return `✖ הדפדפן לא מאפשר מיקרופון בכתובת הזאת (${location.host}). מיקרופון עובד רק ב-localhost או ב-https.` + open
       + '<br><span class="mini">מחשב שמתחבר מרחוק יכול רק <b>לשדר</b>. את הקליטה עושים במחשב שמריץ את השרת.</span>';
@@ -1230,7 +1233,7 @@ $('repair').oninput = () => {
 
 // keyboard: space = transmit
 document.addEventListener('keydown', (e) => {
-  if (e.code === 'Space' && !['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(document.activeElement.tagName)) {
+  if (uiMode === 'dev' && e.code === 'Space' && !['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(document.activeElement.tagName)) {
     e.preventDefault();
     transmitNew();
   }
@@ -1239,7 +1242,30 @@ document.addEventListener('keydown', (e) => {
 // ---------------------------------------------------------------------------
 // Pages
 // ---------------------------------------------------------------------------
-const PAGES = ['send', 'channel', 'compare', 'live', 'guide'];
+// Field mode (default) is the simple app; development mode is the lab. The choice is kept
+// on the device; ?dev opens development mode once without changing it.
+const MODE_KEY = 'sheteh.mode';
+let uiMode = new URLSearchParams(location.search).has('dev') || localStorage.getItem(MODE_KEY) === 'dev' ? 'dev' : 'field';
+const PAGES = { field: ['tx', 'rx', 'guide'], dev: ['send', 'channel', 'compare', 'live', 'guide'] };
+function setUiMode(mode, { persist = false } = {}) {
+  uiMode = mode;
+  if (persist) {
+    try { localStorage.setItem(MODE_KEY, mode); } catch { /* not kept */ }
+  }
+  document.body.classList.toggle('field', mode === 'field');
+  $('devToggle').checked = mode === 'dev';
+  monitor.visual = mode === 'dev';
+  // The lab starts with one simulated send so its pages are not empty (never in real mode:
+  // that would play through the speaker). Field mode skips it: a phone starts faster.
+  if (mode === 'dev' && !state.frames && state.mode !== 'real') transmitNew();
+}
+$('devToggle').onchange = () => {
+  setUiMode($('devToggle').checked ? 'dev' : 'field', { persist: true });
+  const home = '#' + PAGES[uiMode][0];
+  if (location.hash === home) showPage();
+  else location.hash = home;
+  scrollTo(0, 0);
+};
 function redrawVisible() {
   timeline.draw();
   renderInspector();
@@ -1254,22 +1280,21 @@ document.querySelector('.guide').addEventListener('click', (e) => {
   document.querySelector(a.getAttribute('href')).scrollIntoView({ block: 'start' });
 });
 function showPage() {
-  const id = PAGES.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'send';
+  const list = PAGES[uiMode];
+  const id = list.includes(location.hash.slice(1)) ? location.hash.slice(1) : list[0];
   document.querySelectorAll('.page').forEach((p) => (p.hidden = p.dataset.page !== id));
-  document.querySelectorAll('#nav a').forEach((a) => a.classList.toggle('active', a.dataset.page === id));
+  document.querySelectorAll('#nav a, #fnav a').forEach((a) => a.classList.toggle('active', a.dataset.page === id));
   // Canvases on hidden pages have no size; draw them once they are visible.
-  requestAnimationFrame(redrawVisible);
+  if (uiMode === 'dev') requestAnimationFrame(redrawVisible);
 }
 window.addEventListener('hashchange', showPage);
-window.addEventListener('resize', redrawVisible);
+window.addEventListener('resize', () => uiMode === 'dev' && redrawVisible());
 
 renderProfiles();
 renderPresets();
 syncSendChannel();
+setUiMode(uiMode);
 showPage();
 renderPipeline();
 drawSweep($('sweep'), {});
 drawInspector($('inspector'), null, state.profile, null);
-// First simulated send, so the pages are not empty. Never in real mode: that would play
-// a message through the speaker just because the page was opened.
-if (state.mode !== 'real') transmitNew();

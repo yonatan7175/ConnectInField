@@ -18,12 +18,32 @@ export function randomRows(n) {
 
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
-export function buildEditor(root, onChange) {
-  const state = {
+const emptyRow = () => ({ pn: '', name: '', status: STATUSES[0], note: '' });
+const blankRow = (r) => !String(r.pn).trim() && !String(r.name).trim() && !String(r.note).trim();
+
+/**
+ * sample: start with made-up example data (development). Without it the editor starts empty,
+ * and with storageKey it keeps the draft on the device, so a reload or a locked phone
+ * does not lose what was typed.
+ */
+export function buildEditor(root, onChange, { sample = true, storageKey = null } = {}) {
+  const state = sample ? {
     tab: 'sicklist',
     rows: randomRows(12),
     text: 'מגד, דוח בוקר פלוגה ב׳: 92 נוכחים, 6 חולים, 2 בבית חולים. אין אירועים חריגים.',
     file: null,
+  } : { tab: 'sicklist', rows: [emptyRow()], text: '', file: null };
+  if (storageKey) {
+    try {
+      const saved = JSON.parse(localStorage.getItem(storageKey) || 'null');
+      if (saved) Object.assign(state, { tab: saved.tab ?? state.tab, rows: saved.rows ?? state.rows, text: saved.text ?? state.text });
+    } catch { /* corrupt draft: start empty */ }
+  }
+  const save = () => {
+    if (!storageKey) return;
+    try {
+      localStorage.setItem(storageKey, JSON.stringify({ tab: state.tab, rows: state.rows, text: state.text }));
+    } catch { /* storage full or blocked: keep working without it */ }
   };
 
   root.innerHTML = `
@@ -35,12 +55,12 @@ export function buildEditor(root, onChange) {
     <div class="tab-body" data-body="sicklist">
       <div class="sl-actions">
         <button class="small" data-act="add">+ שורה</button>
-        <button class="small" data-act="rand">30 לדוגמה</button>
+        ${sample ? '<button class="small" data-act="rand">30 לדוגמה</button>' : ''}
         <button class="small" data-act="clear">ניקוי</button>
       </div>
       <div class="sl-wrap"><table class="sl"><thead><tr><th>מ.א</th><th>שם</th><th>סטטוס</th><th>הערה</th><th></th></tr></thead><tbody></tbody></table></div>
     </div>
-    <div class="tab-body" data-body="text"><textarea dir="auto" rows="5"></textarea></div>
+    <div class="tab-body" data-body="text"><textarea dir="auto" rows="5" placeholder="כתבו כאן את ההודעה"></textarea></div>
     <div class="tab-body" data-body="file">
       <input type="file">
       <div class="hint">קבצים קטנים בלבד: עד 255 מסגרות (כ-12KB במהיר ורגיל, פחות בחסין), וקובץ גדול לוקח דקות של שידור.</div>
@@ -51,16 +71,19 @@ export function buildEditor(root, onChange) {
   const textarea = root.querySelector('textarea');
   textarea.value = state.text;
 
-  const emit = () => onChange(api.content());
+  const emit = () => {
+    save();
+    onChange(api.content());
+  };
 
   function renderRows() {
     const opts = (sel) => STATUSES.map((s) => `<option ${s === sel ? 'selected' : ''}>${s}</option>`).join('');
     tbody.innerHTML = state.rows.map((r, i) => `
       <tr data-i="${i}">
-        <td><input data-f="pn" value="${esc(r.pn)}" maxlength="7" inputmode="numeric" class="pn"></td>
-        <td><input data-f="name" value="${esc(r.name)}" dir="rtl"></td>
+        <td><input data-f="pn" value="${esc(r.pn)}" maxlength="7" inputmode="numeric" pattern="[0-9]{7}" placeholder="7 ספרות" title="מספר אישי: 7 ספרות" class="pn"></td>
+        <td><input data-f="name" value="${esc(r.name)}" dir="rtl" placeholder="שם"></td>
         <td><select data-f="status" dir="rtl">${opts(r.status)}</select></td>
-        <td><input data-f="note" value="${esc(r.note)}" dir="rtl"></td>
+        <td><input data-f="note" value="${esc(r.note)}" dir="rtl" placeholder="הערה"></td>
         <td><button class="x" title="מחיקה">×</button></td>
       </tr>`).join('');
   }
@@ -80,11 +103,15 @@ export function buildEditor(root, onChange) {
   });
   root.querySelector('.sl-actions').addEventListener('click', (e) => {
     const act = e.target.dataset.act;
-    if (act === 'add') state.rows.push(...randomRows(1));
+    if (act === 'add') state.rows.push(sample ? randomRows(1)[0] : emptyRow());
     if (act === 'rand') state.rows = randomRows(30);
-    if (act === 'clear') state.rows = [];
+    if (act === 'clear') {
+      if (!sample && state.rows.some((r) => !blankRow(r)) && !confirm('למחוק את כל השורות?')) return;
+      state.rows = sample ? [] : [emptyRow()];
+    }
     if (act) {
       renderRows();
+      if (act === 'add' && !sample) tbody.querySelector('tr:last-child input')?.focus();
       emit();
     }
   });
@@ -116,11 +143,23 @@ export function buildEditor(root, onChange) {
     content() {
       if (state.tab === 'text') return { type: 'text', text: state.text };
       if (state.tab === 'file') return state.file ? { type: 'file', ...state.file } : { type: 'text', text: '(לא נבחר קובץ)' };
-      return { type: 'sicklist', rows: state.rows };
+      // Empty rows are left out: they would arrive as a soldier with no name and no number.
+      return { type: 'sicklist', rows: sample ? state.rows : state.rows.filter((r) => !blankRow(r)) };
+    },
+    /** Why there is nothing to send yet, or null. */
+    emptyReason() {
+      if (state.tab === 'text') return state.text.trim() ? null : 'כתבו הודעה';
+      if (state.tab === 'file') return state.file ? null : 'בחרו קובץ';
+      return state.rows.some((r) => !blankRow(r)) ? null : 'מלאו לפחות שורה אחת';
+    },
+    /** Rows whose personal number is not 7 digits (it is sent in 24 bits, so it would arrive wrong). */
+    badRows() {
+      if (state.tab !== 'sicklist') return [];
+      return state.rows.map((r, i) => (!blankRow(r) && !/^[0-9]{7}$/.test(String(r.pn).trim()) ? i + 1 : 0)).filter(Boolean);
     },
   };
   renderRows();
-  setTab('sicklist');
+  setTab(state.tab);
   return api;
 }
 
