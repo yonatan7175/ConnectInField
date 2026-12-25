@@ -95,7 +95,7 @@ export function makeProfile(d) {
 
 /**
  * OFDM: nfft-point symbols plus a cp-sample cyclic prefix, carriers between fLo and fHi,
- * bps = 2 (QPSK) or 1 (BPSK) bits per carrier. See ofdm.js.
+ * bps = 4 (16-QAM), 2 (QPSK) or 1 (BPSK) bits per carrier. See ofdm.js.
  */
 function makeOfdmProfile(d) {
   const payload = d.payload ?? 96;
@@ -159,8 +159,32 @@ function makeOfdmProfile(d) {
   };
 }
 
-export const PROFILES = Object.fromEntries(DEFS.map((d) => [d.id, makeProfile(d)]));
-export const PROFILE_LIST = DEFS.map((d) => PROFILES[d.id]);
+// Number of FSK frequencies (field-mode slider). A variant keeps its profile's symbol length,
+// sync chirp and the same physical tones (M × hop is constant, so the same 600–2600 Hz band);
+// only how many of them each symbol chooses from changes. More = more bits per tone = faster,
+// but fewer alternating groups, so less protection against echo.
+// Turbo instead chooses how many bits each of its 156 data frequencies carries.
+export const M_CHOICES = { robust: [4, 8, 16], normal: [4, 8, 16], fast: [2, 4, 8], turbo: [1, 2, 4] };
+/** The slider value of a profile: FSK frequencies, or bits per frequency for Turbo. */
+export const levelOf = (p) => (p.kind === 'ofdm' ? p.bps : p.M);
+
+/** `base` is the id of the profile a variant belongs to; for a default profile, its own id. */
+function makeVariant(d, M) {
+  if (d.kind === 'ofdm') return { ...makeProfile({ ...d, id: `${d.id}-${M}`, name: `${d.name} ${M > d.bps ? 'מוגבר' : 'עמיד'}`, bps: M }), base: d.id };
+  const id = M === d.M ? d.id : `${d.id}-${M}`;
+  const name = M === d.M ? d.name : `${d.name} ${M} תדרים`;
+  return { ...makeProfile({ ...d, id, name, M, hop: (d.M * d.hop) / M }), base: d.id };
+}
+
+export const PROFILE_LIST = DEFS.map((d) => ({ ...makeProfile(d), base: d.id }));
+/** Everything a receiver has to listen for: the default profiles first, then the variants. */
+export const RX_PROFILES = [
+  ...PROFILE_LIST,
+  ...DEFS.flatMap((d) => (M_CHOICES[d.id] ?? []).filter((M) => M !== (d.bps ?? d.M)).map((M) => makeVariant(d, M))),
+];
+export const PROFILES = Object.fromEntries(RX_PROFILES.map((p) => [p.id, p]));
+/** The profile `base` with M frequencies (its default when M is not one of its choices). */
+export const withTones = (base, M) => PROFILES[`${base}-${M}`] ?? PROFILES[base];
 
 // Sync chirp sweep range (Hz).
 export const CHIRP_F0 = 500;

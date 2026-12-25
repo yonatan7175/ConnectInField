@@ -124,7 +124,7 @@ python3 tests/offline_check.py    # headless Chrome: install, go offline, send +
 A remote test mode (`?remote=sender` / `?remote=receiver`, driven by `tools/remote.py`, with
 `tests/gen.html` and `tests/analyze.html`) let us play test transmissions and analyze the phone's
 recordings. **It has been removed from the app** (no polling, no reports, no orange banner). To use it
-again for a test session: `patch -p1 < tools/remote-mode.patch` (and `patch -R -p1 < …` to take it
+again for a test session (the patch no longer applies cleanly; for radio tests use the loop below): `patch -p1 < tools/remote-mode.patch` (and `patch -R -p1 < …` to take it
 out again). `tools/remote.py` and `tests/gen.html … play` need it; the analysis pages
 (`analyze`, `evalreal`, `calib`) work on recordings already in `captures/` without it.
 
@@ -139,6 +139,19 @@ out again). `tools/remote.py` and `tests/gen.html … play` need it; the analysi
 * A decision-directed echo canceller helps with 8+ tones and hurts with 4, so it runs only for M ≥ 8.
 * The simulator's "air" coupling was recalibrated to this room (reverbDb ≈ −10 for a room at 1 m).
 * Mic capture now uses an AudioWorklet and decoding runs in a Web Worker: no audio gaps on the phone.
+
+## Radio test loop (two phones + two real מ.ק)
+
+One phone plays, the radios carry the sound, the other phone records, the laptop analyzes.
+
+1. `./serve.sh` on the laptop, reachable by https (e.g. `tailscale serve`; phones allow the microphone only on https).
+2. Open `/tests/radio.html?phone=a` on one phone and `?phone=b` on the other, and tap the green button once.
+3. `tools/radio.py phones`, then `tools/radio.py run sound|speeds|message|leak --label "..."`.
+   The sending phone shows when to press and release PTT.
+4. `tools/radio.py compare RUN RUN`: phone to phone against through the radio = the radio alone.
+   `--defs FILE.json` compares candidate profiles, interleaved. `--sim '{"rangeKm":8}'` runs a test through the simulator.
+
+Signals: `tests/radio/signals.js`. Analysis: `tests/radio/analysis.js`. Runs are kept in `captures/` (not in git).
 
 ## Round 2: research-driven improvements (Dec 2026)
 
@@ -167,6 +180,26 @@ many seeds), `tests/ofdmsim.html` (profiles × simulated conditions), `tests/sim
 Research sources: Codec2/FreeDV data modes (OFDM + LDPC, DATAC1 980 bit/s in 1.7 kHz);
 ggwave (multi-tone FSK + Reed-Solomon, ~8–16 B/s); Olivia/FT8 (MFSK + strong FEC, weak signals);
 HARQ literature (soft combining / incremental redundancy ≈ 3 dB per retransmission).
+
+## Number of FSK frequencies (field-mode slider)
+
+Each FSK speed can choose every tone from fewer or more frequencies (`M_CHOICES` in profiles.js):
+robust and normal 4 / 8 / 16, fast 2 / 4 / 8. Symbol length, chirp and the 600–2600 Hz band stay
+the same (M × hop is constant), so more frequencies = more bits per tone, but fewer alternating
+groups against echo. The receiver detects the variant by itself; app versions from before the
+slider decode only the default values.
+
+**Turbo** uses the slider for bits per frequency: 1 (BPSK, 411 bit/s net), 2 (QPSK, 750, default) or
+4 (16-QAM, 1201). The user picks the radio channel (1–10) and the level is remembered per channel on
+the device; when the receiver asks for more frames, that channel's level drops one step for the next
+message. The channel number is only a memory key: the audio path is the same on every channel, and
+the number is never transmitted. In simulation 16-QAM works on clean links and fails first on bad ones
+(`tests/ofdmsim.html?only=turbo,turbo-1,turbo-4`). No level but the default has been tried on a radio.
+
+Net bit/s: robust 50 / 73 / 96, normal 99 / 144 / 188, fast 100 / 192 / 278. Simulated
+(`tests/tones-sweep.html`): all deliver nearly everything except in strong echo (−6 dB), where only
+the robust variants and normal-4 got all frames. Receiver load on a desktop: about 1.7× the mean
+of the default profiles alone, worst pass 0.38 s per 1.5 s. Not yet measured on a phone.
 
 ## Link quality and profile recommendation
 

@@ -901,7 +901,7 @@ function renderRx(st = receiver.status()) {
   }
   el.className = 'status ' + kind;
   el.innerHTML = text;
-  showRec($('rxLink'), monitor.running ? st.link?.rec : null, { current: st.link?.rec && (st.profile?.id ?? received[0]?.profile.id), receiver: true });
+  showRec($('rxLink'), monitor.running ? st.link?.rec : null, { current: st.link?.rec && (st.profile?.base ?? received[0]?.profile.base), receiver: true });
   $('rxProgress').innerHTML = st.receiving ? [
     metric('מסגרות', `${st.received}/${st.count}`, st.need ? 'warn' : 'good'),
     metric('לבקש עוד', st.need ? st.ask : '–'),
@@ -931,7 +931,7 @@ function renderRxList() {
         <span>${m.frames} מסגרות נתונים${m.rebuilt ? `, ${m.rebuilt} שוחזרו מרזרביות` : ''}</span>
         <span>${m.airSec.toFixed(1)} שנ׳</span>
         ${m.link?.snr != null ? `<span title="יחס אות לרעש של צליל הפתיחה (ברוחב 3 kHz)">אות <bdi dir="ltr">${Math.round(m.link.snr)} dB</bdi></span>` : ''}
-        ${m.link?.rec && m.link.rec.id !== m.profile.id ? `<span>הבא: <b style="color:var(--ok)">${PROFILES[m.link.rec.id].name}</b></span>` : ''}
+        ${m.link?.rec && m.link.rec.id !== m.profile.base ? `<span>הבא: <b style="color:var(--ok)">${PROFILES[m.link.rec.id].name}</b></span>` : ''}
         <a class="more" href="#channel" data-rx="${i}">פתח במעבדת התווך ←</a>
       </div>
       ${m.content ? renderContent(m.content) : `<div class="missing">${m.error}</div>`}
@@ -1191,7 +1191,7 @@ $('reseed').onclick = () => {
 function renderProfiles() {
   $('profiles').innerHTML = PROFILE_LIST.map((p) => `
     <div class="profile ${p.id === state.profile.id ? 'active' : ''}" data-id="${p.id}"
-      title="${p.kind === 'ofdm' ? `OFDM · ${p.nc} נושאים (${p.ndc} נתונים, ${p.pilots.length} פיילוטים) · ${p.bps === 2 ? 'QPSK' : 'BPSK'} · מרווח שמירה ${Math.round((p.cp / SR) * 1000)} ms` : `${p.M}-FSK × ${p.hop} קבוצות · ${p.baud} צלילים בשנייה`} · תדרים ${Math.round(p.tones[0])}–${Math.round(p.tones[p.tones.length - 1])} Hz · ${p.frameSec.toFixed(2)} שנ׳ למסגרת">
+      title="${p.kind === 'ofdm' ? `OFDM · ${p.nc} נושאים (${p.ndc} נתונים, ${p.pilots.length} פיילוטים) · ${p.bps === 4 ? '16-QAM' : p.bps === 2 ? 'QPSK' : 'BPSK'} · מרווח שמירה ${Math.round((p.cp / SR) * 1000)} ms` : `${p.M}-FSK × ${p.hop} קבוצות · ${p.baud} צלילים בשנייה`} · תדרים ${Math.round(p.tones[0])}–${Math.round(p.tones[p.tones.length - 1])} Hz · ${p.frameSec.toFixed(2)} שנ׳ למסגרת">
       <input type="radio" name="prof" ${p.id === state.profile.id ? 'checked' : ''}>
       <div><div class="nm">${p.name} <span class="he">${p.he}</span></div>
         <div class="hint">${p.note}</div></div>

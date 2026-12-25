@@ -1,0 +1,54 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"></head><body><pre id="out">running…</pre>
+<script type="module">
+// Number of FSK frequencies: frames received per variant under simulated conditions, and
+// how long one receiver pass takes. tests/run.sh 'tests/tones-sweep.html?seeds=4'
+import { SR, RX_PROFILES } from '../src/modem/profiles.js';
+import { modulate } from '../src/modem/modulator.js';
+import { demodulate } from '../src/modem/demodulator.js';
+import { toFrames } from '../src/modem/message.js';
+import { simulate, DEFAULT_PARAMS } from '../src/channel/channel.js';
+import { StreamReceiver } from '../src/modem/stream-receiver.js';
+const q = new URLSearchParams(location.search);
+const seeds = +(q.get('seeds') || 4);
+const only = q.get('only'); // receiver timing for one set: 0 = defaults, 1 = all
+const air = { coupling: 'air' };
+const cond = {
+  'cable 3km': {}, 'air echo-20': { ...air, reverbDb: -20 }, 'air echo-10': { ...air, reverbDb: -10 },
+  'air echo-6': { ...air, reverbDb: -6 }, '8km': { rangeKm: 8 }, '10km sq off': { rangeKm: 10, squelch: false },
+  'air-10 8km': { ...air, reverbDb: -10, rangeKm: 8 },
+};
+const out = ['profile'.padEnd(12) + 'M×hop  bit/s  frame s ' + Object.keys(cond).map((c) => c.padStart(13)).join('')];
+const list = RX_PROFILES.filter((p) => p.kind !== 'ofdm').sort((a, b) => a.baud - b.baud || a.M - b.M);
+for (const p of list) {
+  const cells = Object.values(cond).map((c) => {
+    let ok = 0, n = 0;
+    for (let s = 1; s <= seeds; s++) {
+      const data = Uint8Array.from({ length: 48 * 5 }, (_, i) => (i * 73 + s * 41 + ((i * i) >> 3)) & 255);
+      const { samples } = modulate(p, toFrames(data, 900 + s, p, 0), { warmupMs: 400 });
+      ok += demodulate(simulate(samples, { ...DEFAULT_PARAMS, ...c, seed: s }).rx, p).frames.filter((f) => f.ok).length; n += 5;
+    }
+    return `${ok}/${n}`.padStart(13);
+  });
+  out.push(p.id.padEnd(12) + `${p.M}×${p.hop}`.padEnd(6) + String(Math.round(p.netBps)).padStart(6) + p.frameSec.toFixed(2).padStart(9) + ' ' + cells.join(''));
+}
+// Worst receiver pass: an unknown variant that fails to decode makes every variant run.
+for (const [name, rxs] of [['4 default profiles', RX_PROFILES.slice(0, 4)], ['all profiles', RX_PROFILES]].filter((_, i) => only == null || i === +only)) {
+  for (const id of ['normal', 'normal-16', 'robust-4']) {
+    const p = RX_PROFILES.find((q) => q.id === id);
+    const { samples } = modulate(p, toFrames(new Uint8Array(48 * 6).fill(9), 77, p, 0), { warmupMs: 400 });
+    let got = 0;
+    const rx = new StreamReceiver({ profiles: rxs, onMessage: () => got++, onUpdate: (st) => { rows = Math.max(rows, st.received); } });
+    let rows = 0;
+    const x = simulate(samples, DEFAULT_PARAMS).rx;
+    let worst = 0, tot = 0, n = 0;
+    for (let i = 0; i < x.length; i += 12000) {
+      const t = performance.now();
+      rx.push(x.subarray(i, i + 12000), SR);
+      while (rx.busy) await new Promise((r) => setTimeout(r, 0));
+      const d = performance.now() - t; worst = Math.max(worst, d); tot += d; n++;
+    }
+    out.push(`receiver, ${name}, hearing ${id}: mean ${Math.round(tot / n)} ms, worst ${Math.round(worst)} ms per 1.5 s (window ${(rx.overlapSec + 1.5).toFixed(1)} s), chunks ${n}, messages ${got}, frames ${rows}`);
+  }
+}
+document.getElementById('out').textContent = out.join('\n');
+</script></body></html>

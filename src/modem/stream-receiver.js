@@ -1,8 +1,8 @@
 // Always-on receiver: feed it live audio, it finds and decodes messages by itself.
 // It tries every speed profile, so the sender's profile does not have to be chosen
 // on the receiving side. No DOM code here, so it can run on a phone later too.
-import { SR, PROFILE_LIST } from './profiles.js';
-import { demodulate } from './demodulator.js';
+import { SR, PROFILES, RX_PROFILES } from './profiles.js';
+import { demodulate, syncCorrelation, findPeaks, SYNC_THRESHOLD } from './demodulator.js';
 import { Assembler, decodeMessage } from './message.js';
 import { toRate } from '../dsp/audio-utils.js';
 import { warmupSnr, recommend, lostShare, fadeStats } from './linkquality.js';
@@ -15,7 +15,7 @@ export class StreamReceiver {
    * onUpdate(state) is called after every decode pass.
    * onMessage(msg) is called once per completed message.
    */
-  constructor({ onUpdate, onMessage, profiles = PROFILE_LIST } = {}) {
+  constructor({ onUpdate, onMessage, profiles = RX_PROFILES } = {}) {
     this.onUpdate = onUpdate;
     this.onMessage = onMessage;
     this.profiles = profiles;
@@ -82,8 +82,19 @@ export class StreamReceiver {
       for (let i = 0; i < x.length; i++) peak = Math.max(peak, Math.abs(x[i]));
       const results = [];
       if (peak > 0.002) {
-        for (const p of this.profiles) {
-          const demod = demodulate(x, p);
+        // Profiles with the same chirp share its correlation. A variant (another number of
+        // FSK frequencies) is tried only when some chirp is not explained by a decoded frame,
+        // and the profile heard last goes first, so the variants cost little on a phone.
+        const rhos = new Map();
+        const spans = [];
+        const order = [...this.profiles].sort((a, b) => (b === this.profile) - (a === this.profile));
+        for (const p of order) {
+          if (!rhos.has(p.chirpLen)) rhos.set(p.chirpLen, syncCorrelation(x, p));
+          const rho = rhos.get(p.chirpLen);
+          if (p.id !== p.base && !findPeaks(rho, SYNC_THRESHOLD, Math.round(p.frameLen * 0.6))
+            .some((pk) => !spans.some(([a, b]) => pk > a - 400 && pk < b - 400))) continue;
+          const demod = demodulate(x, p, { rho });
+          for (const f of demod.frames) if (f.ok) spans.push([f.pos, f.pos + p.frameLen]);
           const good = demod.frames.filter((f) => f.ok && !this.done.has(f.msgId) && !this.dropped.has(f.msgId));
           if (demod.peaks.length) this.signalUntil = this.now + 1;
           // Link quality from the warm-up tone before a chirp (only the first frame of a
@@ -92,7 +103,7 @@ export class StreamReceiver {
             const t = t0 + pk / SR;
             if (this.warm && Math.abs(this.warm.t - t) < 0.2) continue; // same chirp, overlapping window
             const w = warmupSnr(x, pk, p.tones[p.tones.length >> 1]);
-            if (w) this.warm = { t, snr: w.snr, profile: p.id };
+            if (w) this.warm = { t, snr: w.snr, profile: p.base };
           }
           if (good.length) results.push({ p, good, t0, n: x.length });
         }
@@ -158,12 +169,12 @@ export class StreamReceiver {
   link() {
     if (!this.asm && this.lastLink && (!this.warm || this.warm.t < this.lastHeard)) return this.lastLink;
     const snr = this.warm && this.now - this.warm.t < 120 ? this.warm.snr : null;
-    const current = this.profile?.id ?? this.warm?.profile ?? null;
+    const current = this.profile?.base ?? this.warm?.profile ?? null;
     const lost = this.asm ? lostShare(this.asm, this.maxRow) : 0;
     // Fading in the latest transmission: its frames after the warm-up.
     const since = this.warm ? this.warm.t - 0.5 : -Infinity;
     const fade = fadeStats(this.flinks.filter((g) => g.t >= since).sort((a, b) => a.t - b.t));
-    return { snr, lost, fade, rec: recommend({ snr, current, lost, fade }) };
+    return { snr, lost, fade, rec: recommend({ snr, current, lost, fade, extraTones: this.profile ? this.profile.M > PROFILES[this.profile.base]?.M : false }) };
   }
 
   /** Progress of the message being received, for the UI. */

@@ -2,7 +2,7 @@
 <script type="module">
 // OFDM candidates vs the FSK profiles through the simulator: clean, room echo, radio at range, clock mismatch.
 //   tests/run.sh 'tests/ofdmsim.html?defs=[...]'
-import { PROFILE_LIST, makeProfile } from '../src/modem/profiles.js';
+import { RX_PROFILES as PROFILE_LIST, makeProfile } from '../src/modem/profiles.js';
 import { modulate } from '../src/modem/modulator.js';
 import * as NEWD from '../src/modem/demodulator.js';
 import { toFrames } from '../src/modem/message.js';

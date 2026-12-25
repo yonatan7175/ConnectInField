@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>בדיקת מ.ק</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100dvh; display: flex; flex-direction: column; font: 18px/1.5 system-ui, sans-serif; background: #10141c; color: #eef1f6; }
+  header { padding: 14px 18px; display: flex; justify-content: space-between; background: #1a202c; }
+  main { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 20px; gap: 16px; }
+  #big { font-size: 40px; font-weight: 800; line-height: 1.2; }
+  #sub { font-size: 20px; color: #c3cad6; white-space: pre-line; }
+  #num { font: 800 84px/1 ui-monospace, monospace; min-height: 84px; }
+  button, a.pick { font: 700 24px system-ui; color: #08130d; background: #3ddc97; border: 0; border-radius: 16px; padding: 22px 34px; text-decoration: none; }
+  #bar { width: 100%; height: 14px; background: #ffffff22; border-radius: 7px; overflow: hidden; direction: ltr; }
+  #bar i { display: block; height: 100%; width: 0; background: #fff; }
+  body.hold { background: #a3231f; } body.play { background: #a3231f; } body.release { background: #1d5f3f; } body.rec { background: #143a63; }
+  body.hold #sub, body.play #sub, body.release #sub, body.rec #sub { color: #fff; }
+  [hidden] { display: none !important; }
+</style></head><body>
+<header><b id="who"></b><span id="net">מתחבר…</span></header>
+<main><div id="big"></div><div id="num"></div><div id="sub"></div><div id="bar"><i></i></div><button id="go" hidden></button><div id="picks" hidden></div></main>
+<script type="module">
+// Phone side of the radio tests: open ?phone=a on one phone and ?phone=b on the other.
+// Either phone can play or record; tools/radio.py decides through the dev server's API.
+import { SR } from '../src/modem/profiles.js';
+import { LiveMonitor } from '../src/ui/live.js';
+import { toRate } from '../src/dsp/audio-utils.js';
+
+const $ = (id) => document.getElementById(id);
+const phone = new URLSearchParams(location.search).get('phone');
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let ctx = null, enabled = false, lock = null, state = 'idle';
+const monitor = new LiveMonitor({});
+monitor.visual = false;
+let peak = 0;
+monitor.onSamples = (d) => { let p = 0; for (const v of d) p = Math.max(p, Math.abs(v)); peak = Math.max(peak, p); bar(p); };
+
+function show(cls, big, sub = '', num = '') {
+  document.body.className = cls;
+  $('big').textContent = big; $('sub').textContent = sub; $('num').textContent = num;
+}
+const bar = (v) => { $('bar').firstChild.style.width = `${Math.min(100, v * 100)}%`; };
+const session = (t) => { try { if (navigator.audioSession) navigator.audioSession.type = t; } catch { /* old iOS */ } };
+async function report(event, data = {}) {
+  for (let i = 0; i < 5; i++) {
+    try { const r = await fetch('/api/report', { method: 'POST', body: JSON.stringify({ role: phone, event, ...data }) }); if (r.ok) return; } catch { /* retry */ }
+    await sleep(1000);
+  }
+}
+async function keepAwake() { try { if (!lock || lock.released) lock = await navigator.wakeLock.request('screen'); } catch { /* unsupported */ } }
+document.addEventListener('visibilitychange', () => { if (!document.hidden && enabled) keepAwake(); });
+
+function tapped(label) {
+  return new Promise((res) => { const b = $('go'); b.textContent = label; b.hidden = false; b.onclick = () => { b.hidden = true; res(); }; });
+}
+function ready() { bar(0); show('', 'מוכן', 'השאירו את הדף פתוח והמסך דולק.\nהבדיקה הבאה תופיע כאן לבד.'); }
+
+async function openMic() {
+  session('play-and-record');
+  try { await monitor.start(ctx); } catch (e) {
+    show('', 'צריך אישור למיקרופון', String(e.message));
+    await tapped('אפשר מיקרופון');
+    await monitor.start(ctx);
+  }
+}
+const micInfo = () => { const s = monitor.stream.getAudioTracks()[0].getSettings(); return { rate: monitor.rate, capture: monitor.capture, agc: s.autoGainControl ?? null, ns: s.noiseSuppression ?? null, ec: s.echoCancellation ?? null }; };
+
+const commands = {
+  async rec() {
+    await openMic();
+    peak = 0;
+    monitor.gaps = 0;
+    monitor.startRecording();
+    state = 'recording';
+    show('rec', '● מקליט', 'הצמידו את המיקרופון של הטלפון לרמקול של המ.ק.\nאל תדברו ליד הטלפון.');
+    await report('recording', micInfo());
+  },
+  async stop(c) {
+    if (!monitor.recording) return report('error', { error: 'not recording' });
+    const info = micInfo();
+    const { data, rate } = monitor.stopRecording();
+    const gaps = monitor.gaps;
+    monitor.stop();
+    const x = toRate(data, rate, SR);
+    // The recording stays in memory until the server has it.
+    for (let i = 1; ; i++) {
+      show('rec', 'שולח הקלטה…', i > 1 ? `ניסיון ${i}. אל תסגרו את הדף.` : '');
+      try { const r = await fetch(`/api/audio?name=${encodeURIComponent(c.name)}`, { method: 'POST', body: x }); if (r.ok) break; } catch { /* no network yet */ }
+      await sleep(2000);
+    }
+    state = 'idle';
+    await report('uploaded', { ...info, name: c.name, sec: x.length / SR, peak, gaps });
+    ready();
+  },
+  async play(c) {
+    // An open microphone makes an iPhone play quietly through the call path: close it first.
+    if (monitor.running) monitor.stop();
+    session('playback');
+    const all = new Float32Array(await (await fetch(`/captures/${c.name}.f32`)).arrayBuffer());
+    state = 'armed';
+    await report('armed');
+    const total = c.presses.reduce((s, p) => s + p.sec, 0);
+    if (!c.auto) {
+      show('', c.title ?? 'בדיקה מוכנה', `${c.presses.length} לחיצות, בערך ${Math.ceil(total + c.presses.length * 6)} שניות.\nווליום קבוע, רמקול הטלפון צמוד למיקרופון של המ.ק.`);
+      await tapped('התחל');
+    }
+    await ctx.resume();
+    state = 'playing';
+    const starts = [];
+    for (const [i, p] of c.presses.entries()) {
+      const label = `לחיצה ${i + 1} מתוך ${c.presses.length}`;
+      const buf = ctx.createBuffer(1, p.len, SR);
+      const gain = c.gain ?? 1;
+      buf.copyToChannel(all.slice(p.start, p.start + p.len).map((v) => Math.max(-1, Math.min(1, v * gain))), 0);
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.connect(ctx.destination);
+      const at = ctx.currentTime + 3 + Math.max(0, -p.pttAt);
+      const ptt = at + p.pttAt, end = at + p.sec;
+      let ended = false;
+      src.onended = () => { ended = true; };
+      src.start(at);
+      starts.push(at);
+      while (!ended) {
+        const t = ctx.currentTime;
+        if (p.noPtt) show('play', 'בלי PTT!', `${label}\nאל תלחצו על המ.ק. בודקים אם הצליל עובר בחדר.`, Math.max(0, Math.ceil(end - t)));
+        else if (t < ptt) show('', 'היכונו ללחוץ PTT', label, Math.ceil(ptt - t));
+        else show(t < at ? 'hold' : 'play', 'החזיקו PTT', label, Math.max(0, Math.ceil(end - t)));
+        bar(Math.max(0, (t - at) / p.sec));
+        await sleep(60);
+      }
+      if (!p.noPtt) show('release', 'שחררו PTT', label);
+      await sleep(2500);
+    }
+    state = 'idle';
+    await report('played', { starts });
+    ready();
+  },
+  async result(c) { show(c.ok ? 'release' : '', c.title, c.text ?? ''); },
+};
+
+async function poll() {
+  let busy = false;
+  for (;;) {
+    try {
+      const info = { enabled, state, ctx: ctx?.state ?? 'none', hidden: document.hidden };
+      const r = await fetch(`/api/poll?role=${phone}&info=${encodeURIComponent(JSON.stringify(info))}`);
+      const cmds = await r.json();
+      $('net').textContent = 'מחובר';
+      for (const c of cmds) {
+        if (c.cmd === 'reload') location.reload();
+        if (busy) { report('error', { error: `busy (${state}), ignored ${c.cmd}` }); continue; }
+        busy = true;
+        commands[c.cmd](c).catch((e) => { state = 'idle'; show('', 'שגיאה', String(e)); report('error', { cmd: c.cmd, error: String(e) }); }).finally(() => { busy = false; });
+      }
+    } catch { $('net').textContent = 'אין חיבור לשרת'; }
+    await sleep(700);
+  }
+}
+
+if (phone !== 'a' && phone !== 'b') {
+  show('', 'איזה טלפון זה?');
+  $('picks').hidden = false;
+  $('picks').innerHTML = '<a class="pick" href="?phone=a">טלפון A</a> &nbsp; <a class="pick" href="?phone=b">טלפון B</a>';
+} else {
+  $('who').textContent = `טלפון ${phone.toUpperCase()}`;
+  document.title = `מ.ק ${phone.toUpperCase()}`;
+  poll();
+  show('', 'הפעלה', 'לחיצה אחת כדי לאפשר שמע ומיקרופון.');
+  await tapped('הפעל');
+  ctx = new AudioContext();
+  await ctx.resume();
+  keepAwake();
+  try { await openMic(); monitor.stop(); session('playback'); enabled = true; ready(); report('hello', { ua: navigator.userAgent.slice(0, 120), rate: ctx.sampleRate }); }
+  catch (e) { show('', 'המיקרופון חסום', `${e.message}\nאפשרו מיקרופון לאתר וטענו מחדש.`); report('error', { error: String(e) }); }
+}
+</script></body></html>

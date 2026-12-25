@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Analyze a radio test</title></head><body><pre id="out">running…</pre>
+<script type="module">
+// ?run=NAME reads captures/NAME.json + .f32. ?run=NAME&sim={"rangeKm":3,...} instead passes the
+// test through the radio simulator (checks these tools, and compares simulator with reality).
+import { analyze } from './radio/analysis.js';
+import { simulate, DEFAULT_PARAMS } from '../src/channel/channel.js';
+import { SR } from '../src/modem/profiles.js';
+const q = new URLSearchParams(location.search);
+const out = document.getElementById('out');
+const f32 = async (n) => { const r = await fetch(`/captures/${n}.f32`); if (!r.ok) throw new Error(`${n}.f32: ${r.status}`); return new Float32Array(await r.arrayBuffer()); };
+try {
+  const run = await (await fetch(`/captures/${q.get('run')}.json`)).json();
+  let x, starts = run.starts;
+  if (q.get('sim')) {
+    const tx = await f32(run.tx);
+    const sp = { ...DEFAULT_PARAMS, ...JSON.parse(q.get('sim')) };
+    const parts = [];
+    let pos = 1.7 * SR;
+    starts = [];
+    for (const [i, p] of run.meta.entries()) {
+      const s = simulate(tx.slice(p.start, p.start + p.len), { ...sp, seed: (sp.seed ?? 1) + i, pttDelayMs: sp.pttDelayMs + Math.max(0, p.pttAt * 1000) });
+      starts.push((pos + s.pre) / SR);
+      parts.push([pos, s.rx]);
+      pos += s.rx.length + 3 * SR;
+    }
+    x = new Float32Array(pos);
+    for (const [a, y] of parts) x.set(y, a);
+  } else x = await f32(run.rx);
+  out.textContent = 'RESULT ' + JSON.stringify(analyze(x, run.meta, starts));
+} catch (e) { out.textContent = 'ERROR ' + e.stack; }
+</script></body></html>

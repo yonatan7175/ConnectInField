@@ -541,7 +541,7 @@ function drawConstellation(ctx, w, h, frame, profile, truth) {
   }
   ctx.fillStyle = COLORS.dim;
   ctx.font = '11px system-ui';
-  ctx.fillText(profile.bps === 2 ? 'קונסטלציה (QPSK)' : 'קונסטלציה (BPSK)', 12, h - 4);
+  ctx.fillText(profile.bps === 4 ? 'קונסטלציה (16-QAM)' : profile.bps === 2 ? 'קונסטלציה (QPSK)' : 'קונסטלציה (BPSK)', 12, h - 4);
   // Per-carrier SNR
   const gx = 24 + S + 30, gw = w - gx - 10, gh = S;
   const snr = frame.carrierSnr || [];

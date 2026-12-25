@@ -4,13 +4,13 @@
 //   Listen: one big button; messages appear by themselves, kept on the device.
 // Development mode (the lab) is the rest of the app; both share the modem, the speaker
 // playback, the microphone monitor and the receiver worker, which app.js passes in.
-import { SR, PROFILES, PROFILE_LIST } from '../modem/profiles.js';
+import { SR, PROFILES, PROFILE_LIST, M_CHOICES, withTones, levelOf } from '../modem/profiles.js';
 import { modulate } from '../modem/modulator.js';
 import { encodeMessage, toFrames, moreFrames, repairCount } from '../modem/message.js';
 import { buildEditor, renderContent } from './editor.js';
 
 const $ = (id) => document.getElementById(id);
-const KEY = { draft: 'sheteh.field.draft', profile: 'sheteh.field.profile', inbox: 'sheteh.field.inbox' };
+const KEY = { draft: 'sheteh.field.draft', profile: 'sheteh.field.profile', tones: 'sheteh.field.tones', channel: 'sheteh.field.channel', turbo: 'sheteh.field.turboByChannel', inbox: 'sheteh.field.inbox' };
 const INBOX_MAX = 30;
 const WHEN = {
   robust: 'קשר חלש או רועש',
@@ -84,7 +84,29 @@ export function initField({ play, stopPlayback, ac, monitor, receiver, settings,
   // -------------------------------------------------------------------------
   // Send
   // -------------------------------------------------------------------------
-  let profileId = PROFILES[load(KEY.profile, 'normal')] ? load(KEY.profile, 'normal') : 'normal';
+  let profileId = PROFILE_LIST.some((p) => p.id === load(KEY.profile, 'normal')) ? load(KEY.profile, 'normal') : 'normal';
+  const tones = load(KEY.tones, {}); // chosen number of FSK frequencies per speed: { normal: 16 }
+  // Turbo: the level that works is remembered per radio channel (noise and interference differ
+  // between channels). Kept on this device only, never sent: { 3: { level: 1, lowered: true } }
+  let channel = Math.min(10, Math.max(1, Math.round(+load(KEY.channel, 1)) || 1));
+  const turboBy = load(KEY.turbo, {});
+  const chosen = (id) => withTones(id, id === 'turbo' ? turboBy[channel]?.level : tones[id]);
+  $('fChannel').innerHTML = Array.from({ length: 10 }, (_, i) => `<option value="${i + 1}">${i + 1}</option>`).join('');
+  $('fChannel').value = channel;
+  $('fChannel').onchange = (e) => {
+    channel = +e.target.value;
+    store(KEY.channel, channel);
+    renderProfiles();
+  };
+  /** The receiver had to ask for more on this channel: next Turbo message there goes one level safer. */
+  function lowerTurbo(t) {
+    if (t.profile.base !== 'turbo' || t.lowered) return;
+    t.lowered = true;
+    const i = M_CHOICES.turbo.indexOf(levelOf(t.profile));
+    if (i > 0) turboBy[t.channel] = { level: M_CHOICES.turbo[i - 1], lowered: true };
+    store(KEY.turbo, turboBy);
+    renderProfiles();
+  }
   let enc = null; // { bytes } or { error }
   let tx = null; // the message being sent: { msgId, frames, profile, bytes, nextRow, playing }
   let txTimer = 0;
@@ -121,18 +143,59 @@ export function initField({ play, stopPlayback, ac, monitor, receiver, settings,
   }
 
   function renderProfiles() {
-    $('fProfiles').innerHTML = PROFILE_LIST.map((p) => {
+    $('fProfiles').innerHTML = PROFILE_LIST.map(({ id }) => {
+      const p = chosen(id);
       const big = enc?.bytes && enc.bytes.length > p.maxBytes;
       const t = enc?.bytes ? (big ? 'גדול מדי' : 'כ-' + fmtSec(airSec(p, enc.bytes))) : '';
-      return `<button class="fprof ${p.id === profileId ? 'active' : ''}" data-id="${p.id}" ${big ? 'disabled' : ''} aria-pressed="${p.id === profileId}">
-        <b>${p.name}</b><span>${WHEN[p.id] ?? ''}</span><em>${t}</em></button>`;
+      return `<button class="fprof ${id === profileId ? 'active' : ''}" data-id="${id}" ${big ? 'disabled' : ''} aria-pressed="${id === profileId}">
+        <b>${PROFILES[id].name}</b><span>${WHEN[id] ?? ''}</span><em>${t}</em></button>`;
     }).join('');
+    renderTones();
   }
   $('fProfiles').onclick = (e) => {
     const b = e.target.closest('.fprof');
     if (!b || b.disabled) return;
     profileId = b.dataset.id;
     store(KEY.profile, profileId);
+    renderProfiles();
+  };
+
+  /** Slider: how many frequencies each FSK tone is chosen from, for the selected speed. */
+  function renderTones() {
+    const list = M_CHOICES[profileId];
+    const el = $('fTones');
+    const turbo = profileId === 'turbo';
+    $('fChannelBox').hidden = !turbo;
+    $('fTonesName').textContent = turbo ? 'עוצמת טורבו:' : 'מספר התדרים (FSK):';
+    const p = chosen(profileId);
+    const def = levelOf(PROFILES[profileId]);
+    const v = levelOf(p);
+    el.max = list.length - 1;
+    el.value = list.indexOf(v);
+    const word = turbo ? { 1: 'עמיד', 2: 'רגיל', 4: 'מוגבר' }[v] : v;
+    el.setAttribute('aria-valuetext', turbo ? word : `${v} תדרים`);
+    $('fTonesN').textContent = word;
+    if (turbo) {
+      $('fTonesHint').textContent = turboBy[channel]?.lowered ? `הורד אוטומטית: המקבל ביקש עוד מסגרות בערוץ ${channel}. אפשר להעלות חזרה.`
+        : v === def ? `✔ מומלץ להתחלה. הבחירה נשמרת לערוץ ${channel}.`
+          : v > def ? `המהיר ביותר, רק לקשר נקי מאוד. נשמר לערוץ ${channel}.`
+            : `איטי יותר, אבל עמיד יותר לרעש. נשמר לערוץ ${channel}.`;
+      return;
+    }
+    $('fTonesHint').textContent = v === def ? '✔ מומלץ למהירות הזאת'
+      : v > def ? 'מהיר יותר, אבל רגיש יותר להדים. אם ההודעה לא עוברת, החזירו.'
+        : 'איטי יותר, אבל עמיד יותר להדים.';
+  }
+  $('fTones').oninput = (e) => {
+    const list = M_CHOICES[profileId];
+    const v = list[+e.target.value];
+    if (profileId === 'turbo') {
+      turboBy[channel] = { level: v };
+      store(KEY.turbo, turboBy);
+    } else {
+      tones[profileId] = v;
+      store(KEY.tones, tones);
+    }
     renderProfiles();
   };
 
@@ -191,14 +254,14 @@ export function initField({ play, stopPlayback, ac, monitor, receiver, settings,
       setTxStatus('bad', enc?.error || 'אין מה לשלוח');
       return;
     }
-    const profile = PROFILES[profileId];
+    const profile = chosen(profileId);
     if (enc.bytes.length > profile.maxBytes) {
       setTxStatus('bad', `ההודעה גדולה מדי ל${profile.name}. בחרו מהירות אחרת או קצרו אותה.`);
       return;
     }
     const msgId = (Math.random() * 0xffff) | 0;
     const frames = toFrames(enc.bytes, msgId, profile, settings().repair);
-    tx = { msgId, frames, profile, bytes: enc.bytes, nextRow: frames.length, playing: false };
+    tx = { msgId, frames, profile, bytes: enc.bytes, nextRow: frames.length, playing: false, channel };
     transmit(frames);
   };
   $('fStop').onclick = () => {
@@ -222,6 +285,7 @@ export function initField({ play, stopPlayback, ac, monitor, receiver, settings,
     ac().resume();
     const list = moreFrames(tx.bytes, tx.msgId, tx.profile, tx.nextRow, moreN, tx.frames);
     tx.nextRow += list.length;
+    lowerTurbo(tx);
     transmit(list);
   };
   $('fAgain').onclick = () => {
@@ -317,7 +381,7 @@ export function initField({ play, stopPlayback, ac, monitor, receiver, settings,
     } else {
       setRxStatus('idle', '🎙 מאזין. ממתין לשידור…');
     }
-    const current = st.profile?.id ?? (inbox[0] && inbox[0].profile);
+    const current = st.profile?.base ?? PROFILES[inbox[0]?.profile]?.base;
     showRec($('fRec'), st.link?.rec, { current: st.link?.rec && current, receiver: true });
   }
 

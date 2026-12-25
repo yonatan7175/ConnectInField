@@ -90,9 +90,10 @@ export function fadeStats(frames) {
  *  current  id of the profile that was heard
  *  lost     share of frames that failed in the last transmission (0..1)
  *  fade     fadeStats() of its frames
+ *  extraTones  it used a faster slider setting than its profile's default (less protection)
  * Returns { id, snr, lost, reason, weak, change } — reason is a short Hebrew explanation.
  */
-export function recommend({ snr = null, current = null, lost = 0, fade = null }) {
+export function recommend({ snr = null, current = null, lost = 0, fade = null, extraTones = false }) {
   if (snr == null && current == null) return null;
   let id = 'robust';
   let reason;
@@ -122,6 +123,7 @@ export function recommend({ snr = null, current = null, lost = 0, fade = null })
       reason += `, אבדו ${Math.round(lost * 100)}% מהמסגרות`;
     }
   }
+  if (extraTones && lost > 0.05) reason += '. אפשר גם להחזיר את הסרגל למומלץ';
   const weak = snr != null && snr < NEEDS.robust + MARGIN_DB;
   return { id, snr, lost, reason, weak, change: current != null && id !== current };
 }

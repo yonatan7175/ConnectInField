@@ -29,7 +29,7 @@ export function syncCorrelation(x, profile) {
   return rho;
 }
 
-function findPeaks(rho, threshold, minDist) {
+export function findPeaks(rho, threshold, minDist) {
   const cands = [];
   for (let n = 1; n < rho.length - 1; n++) {
     const v = rho[n];
@@ -489,11 +489,10 @@ export function demodFrame(x, dataStart, profile) {
 
 /**
  * Decodes every frame found in x.
- * Returns { frames: [...], rho, peaks, period }.
+ * Returns { frames: [...], rho, peaks, period }. `rho`: syncCorrelation(x, profile) if already known.
  */
-export function demodulate(x, profile, { threshold = SYNC_THRESHOLD } = {}) {
+export function demodulate(x, profile, { threshold = SYNC_THRESHOLD, rho = syncCorrelation(x, profile) } = {}) {
   const { frameLen, chirpLen } = profile;
-  const rho = syncCorrelation(x, profile);
   const peaks = findPeaks(rho, threshold, Math.round(frameLen * 0.6));
 
   // Estimate the true frame period (it differs from nominal if clocks differ).

@@ -1,6 +1,6 @@
 // Modem self-tests. Open tests/index.html in a browser (or run tests/run.sh).
 import { crc32, convEncode, viterbiDecode } from '../src/modem/fec.js';
-import { PROFILE_LIST, PROFILES } from '../src/modem/profiles.js';
+import { PROFILE_LIST, PROFILES, RX_PROFILES } from '../src/modem/profiles.js';
 import { modulate } from '../src/modem/modulator.js';
 import { demodulate } from '../src/modem/demodulator.js';
 import { encodeMessage, decodeMessage, toFrames, extraFrames, Assembler } from '../src/modem/message.js';
@@ -110,7 +110,7 @@ export async function run() {
 
   // Streaming receiver: audio arrives in small chunks at 48 kHz, profile unknown,
   // silence before/after, then a resend of the lost frames completes the message.
-  for (const profile of [PROFILES.fast, PROFILES.robust, PROFILES.turbo]) {
+  for (const profile of [PROFILES.fast, PROFILES.robust, PROFILES.turbo, ...RX_PROFILES.filter((p) => p.id !== p.base)]) {
     const content = { type: 'text', text: (() => { let z = 12345; return Array.from({ length: Math.round(profile.payload * 4.2) }, () => 'אבגדהוזחטיכלמנסעפצקרשת0123456789'[((z = (z * 1103515245 + 12345) >>> 0) >>> 16) % 32]).join(''); })() };
     const enc = await encodeMessage(content);
     const frames = toFrames(enc.bytes, 0x5a5a, profile, 0);

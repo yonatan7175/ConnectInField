@@ -1,5 +1,5 @@
 // OFDM profiles: ~100 carriers at once, each carrying 1 (BPSK) or 2 (QPSK) bits in its
-// phase, with a cyclic prefix (guard interval) that swallows room and radio echoes.
+// phase, or 4 (16-QAM) in phase and amplitude, with a cyclic prefix (guard interval) that swallows room and radio echoes.
 // This is how voice-channel data modems get speed (Codec2/FreeDV DATAC, DRM, Wi-Fi);
 // FSK sends one tone at a time and tops out at ~500 bit/s in a 2 kHz band.
 //
@@ -19,6 +19,9 @@ import { fft } from '../dsp/fft.js';
 import { mulberry32 } from '../dsp/rng.js';
 
 const S2 = Math.SQRT1_2;
+// 16-QAM: each axis carries a sign bit and a size bit (Gray: neighbours differ in one bit).
+const S10 = 1 / Math.sqrt(10);
+const qamAxis = (sign, small) => (sign ? -1 : 1) * (small ? 1 : 3) * S10;
 
 /** Coded, interleaved, scrambled bits of one frame, padded to fill whole OFDM symbols. */
 export function frameBits(fb, profile) {
@@ -29,13 +32,18 @@ export function frameBits(fb, profile) {
   return bits;
 }
 
-/** Bits -> constellation points (Gray QPSK or BPSK), one per data carrier per symbol. */
+/** Bits -> constellation points (Gray 16-QAM, QPSK or BPSK), one per data carrier per symbol. */
 export function mapBits(bits, profile) {
   const { nSym, bps } = profile;
   const re = new Float64Array(nSym), im = new Float64Array(nSym);
   const sym = new Uint8Array(nSym);
   for (let j = 0; j < nSym; j++) {
-    if (bps === 2) {
+    if (bps === 4) {
+      const [a, b, c, d] = bits.subarray(4 * j, 4 * j + 4);
+      re[j] = qamAxis(a, c);
+      im[j] = qamAxis(b, d);
+      sym[j] = (a << 3) | (b << 2) | (c << 1) | d;
+    } else if (bps === 2) {
       const b0 = bits[2 * j], b1 = bits[2 * j + 1];
       re[j] = (1 - 2 * b0) * S2;
       im[j] = (1 - 2 * b1) * S2;
@@ -244,7 +252,30 @@ function llrs(Yr, Yi, Hr, Hi, nz, profile) {
       const wr = yr * Hr[h] + yi * Hi[h]; // W = Y·conj(H)
       const wi = yi * Hr[h] - yr * Hi[h];
       const v = nz.sig2[c] * nz.eta[s];
-      if (bps === 2) {
+      if (bps === 4) {
+        const g = Hr[h] * Hr[h] + Hi[h] * Hi[h] + 1e-30;
+        // Per axis: likelihood of the 4 levels, then of each bit.
+        const axis = (z) => {
+          const e = [[0, 0], [0, 1], [1, 0], [1, 1]].map(([sg, sm]) => (-((z - qamAxis(sg, sm)) ** 2) * g) / v);
+          const m = Math.max(...e);
+          const p = e.map((t) => Math.exp(t - m) + 1e-12);
+          const sum = p[0] + p[1] + p[2] + p[3];
+          return p.map((t) => t / sum);
+        };
+        const pr = axis(wr / g), pi = axis(wi / g);
+        soft[4 * j] = clamp(Math.log((pr[2] + pr[3]) / (pr[0] + pr[1])));
+        soft[4 * j + 1] = clamp(Math.log((pi[2] + pi[3]) / (pi[0] + pi[1])));
+        soft[4 * j + 2] = clamp(Math.log((pr[1] + pr[3]) / (pr[0] + pr[2])));
+        soft[4 * j + 3] = clamp(Math.log((pi[1] + pi[3]) / (pi[0] + pi[2])));
+        let bk = 0;
+        for (let k = 0; k < 16; k++) {
+          const P = pr[((k >> 3) << 1) | ((k >> 1) & 1)] * pi[(((k >> 2) & 1) << 1) | (k & 1)];
+          post[j * 16 + k] = P;
+          if (P > post[j * 16 + bk]) bk = k;
+        }
+        dec[j] = bk;
+        q += post[j * 16 + bk];
+      } else if (bps === 2) {
         const l0 = clamp((-2 * Math.SQRT2 * wr) / v), l1 = clamp((-2 * Math.SQRT2 * wi) / v);
         soft[2 * j] = l0;
         soft[2 * j + 1] = l1;
@@ -283,7 +314,8 @@ function points(Yr, Yi, Hr, Hi, profile) {
   return out;
 }
 
-const hard = (zr, zi, bps) => (bps === 2 ? [(zr < 0 ? -1 : 1) * S2, (zi < 0 ? -1 : 1) * S2] : [zr < 0 ? -1 : 1, 0]);
+const qamLevel = (z) => (z < 0 ? -1 : 1) * (Math.abs(z) < 2 * S10 ? 1 : 3) * S10;
+const hard = (zr, zi, bps) => (bps === 4 ? [qamLevel(zr), qamLevel(zi)] : bps === 2 ? [(zr < 0 ? -1 : 1) * S2, (zi < 0 ? -1 : 1) * S2] : [zr < 0 ? -1 : 1, 0]);
 
 export function ofdmDemodFrame(x, chirpEnd, profile) {
   const { nOfdm, nc, bps, pilots, isPilot } = profile;
