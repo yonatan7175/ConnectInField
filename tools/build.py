@@ -96,7 +96,7 @@ def main():
         '<link rel="apple-touch-icon" href="pwa/apple-touch-icon.png">',
         '<meta name="apple-mobile-web-app-capable" content="yes">',
         '<meta name="mobile-web-app-capable" content="yes">',
-        '<meta name="apple-mobile-web-app-title" content="Sheteh">',
+        '<meta name="apple-mobile-web-app-title" content="פסקול">',
         '<meta name="apple-mobile-web-app-status-bar-style" content="black">',
     ])
     assert page.count("</head>") == 1 and page.count("</body>") == 1

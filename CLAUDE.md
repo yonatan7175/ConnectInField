@@ -1,4 +1,7 @@
-# Sheteh / ConnectInField
+# פסקול (Paskol)
+
+The app's name since 2027-01-01. The old names stay where changing them would break something: the repo and site
+address (`ConnectInField`), and internal keys such as `sheteh.field.*` (data saved on phones) and the `sheteh-` cache.
 
 Sends small files as sound over a מ.ק 624 voice channel. Architecture, the two modes and all results: `README.md`.
 

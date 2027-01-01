@@ -788,8 +788,8 @@ function download(data, name) {
 $('playTx').onclick = () => play(state.run?.tx);
 $('playRx').onclick = () => play(state.run?.rx);
 $('stop').onclick = stopPlayback;
-$('dlTx').onclick = () => download(state.run?.txRaw ?? state.run?.tx, `sheteh-tx-${state.profile.id}.wav`);
-$('dlRx').onclick = () => download(state.run?.rx, `sheteh-rx-${state.profile.id}.wav`);
+$('dlTx').onclick = () => download(state.run?.txRaw ?? state.run?.tx, `paskol-tx-${state.profile.id}.wav`);
+$('dlRx').onclick = () => download(state.run?.rx, `paskol-rx-${state.profile.id}.wav`);
 $('resend').onclick = resendMissing;
 $('transmit').onclick = transmitNew;
 $('sendTransmit').onclick = transmitNew;

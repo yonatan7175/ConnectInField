@@ -1,4 +1,4 @@
-# Sheteh Lab: sending small files over a מ.ק 624 radio as sound
+# פסקול (Paskol): sending small files over a מ.ק 624 radio as sound
 
 A phone app and a laptop lab for the data-over-radio modem: encode a message, turn it
 into tones, pass it through a 624 (real or simulated), decode it, and see every step.
