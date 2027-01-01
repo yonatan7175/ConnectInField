@@ -136,12 +136,12 @@ export function initField({ play, stopPlayback, ac, monitor, receiver, settings,
   function renderSpeed() {
     const { lowered } = setting();
     const now = chosen(), levels = speedsOf(now.kind).length;
-    $('fModes').innerHTML = [MODES.ofdm, MODES.fsk].map(({ kind, title }) => {
+    $('fModes').innerHTML = [MODES.ofdm, MODES.fsk].map(({ kind, name, title }) => {
       const p = chosen(kind), on = p === now;
       const big = enc?.bytes?.length > p.maxBytes;
       const time = !enc?.bytes ? '' : big ? 'גדול מדי' : 'כ-' + fmtSec(airSec(p, enc.bytes));
       return `<button class="fmode ${on ? 'active' : ''}" data-kind="${kind}" ${big && !on ? 'disabled' : ''} aria-pressed="${on}">
-        <b>${title}</b><span>${WHEN[kind]}</span><em>${time}</em></button>`;
+        <b>${title}</b><span class="fmode-name" dir="ltr">${name}</span><span>${WHEN[kind]}</span><em>${time}</em></button>`;
     }).join('');
     $('fSpeed').max = levels;
     $('fSpeed').value = now.level;

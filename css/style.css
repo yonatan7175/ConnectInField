@@ -291,6 +291,7 @@ body.field .dev-only, body:not(.field) .field-only { display: none !important; }
 body.field .top { padding: 8px 12px; }
 body.field .logo { font-size: 22px; }
 .profile-mode { font-weight: 600; margin: 4px 0 -2px; }
+.fmode .fmode-name { font-weight: 600; color: inherit; }
 .fmodes { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
 .fmode { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 10px 4px; border-radius: 10px; text-align: center; }
 .fmode b { font-size: 17px; }
