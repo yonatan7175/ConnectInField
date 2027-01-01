@@ -1,53 +1,82 @@
 # Sheteh / ConnectInField
 
-Sends small files as sound over a מ.ק 624 voice channel. Architecture, modes and past findings: `README.md`.
+Sends small files as sound over a מ.ק 624 voice channel. Architecture, the ten speeds and all results: `README.md`.
 
 ## Rules
 - This repo is public. Never write personal details, computer or Tailscale host names, test places or
   radio frequencies in tracked files. Recordings stay in `captures/` (gitignored).
+- Commit and push only when the user says so: a push to `main` updates the public app for everyone.
+  First scan everything that goes out for personal details, and commit with the GitHub noreply address.
 - UI text is in Hebrew (RTL).
 - Say so when a different approach is better; discuss test results with the user before changing the modem.
+- As fast as possible, but keep the algorithm clean, and do not overfit to one pair of radios: choose
+  parameters on random links (`tests/links.js`), use field recordings only to check, and always say
+  which numbers are simulated.
 
-## Current stage: first tests through real מ.ק radios
-The loop: Claude plays test sounds and messages on one phone, the user carries them through two מ.ק,
-the other phone records, Claude shows the result, we discuss it, improve the algorithm, and repeat.
-Hardware: two iPhones, two מ.ק, built-in speakers and mics (no handset or cable).
+## Where things stand (2027-01-01)
+**The new modem is finished, tested on the computer and published (2027-01-01, at the user's request). It has
+never been decoded on an iPhone or sent through real radios.**
 
-### Status (2026-12-25)
-- Built: `tests/radio.html` (phone page), `tests/radio/signals.js` (sounds), `tests/radio/analysis.js`,
-  `tests/radio-gen.html`, `tests/radio-analyze.html`, `tools/radio.py` (driver).
-- Checked: simulator runs; the full loop in both directions with two desktop browsers and a fake mic;
-  on one real iPhone, separately: remote recording, upload and playback.
-- The user sent messages through real מ.ק radios with the normal app: Normal, Fast and Turbo worked
-  (no recordings, conditions not noted). `tools/radio.py` has not been run through a radio yet.
-- Added after that: field-mode slider for the number of FSK frequencies; not yet tried on a radio.
-- RF channel facts: 30–88 MHz in 25 kHz steps = 2320 channels, 10 is probably the presets. The app only
-  reaches the ~3 kHz audio path, so the channel number does not tell the modem how to send. At the user's request Turbo has a channel
-  input (1–10), used only to remember which Turbo level (1 / 2 / 4 bits per frequency) worked there.
-- Safari does not report whether its auto gain and noise suppression are off (agc/ns = None);
-  check it with the rising-volume part of the `sound` test.
+- Unit tests and the offline check passed on 2027-01-01.
+- Every phone must tap עדכן עכשיו: older versions understand only speeds 1 and 3.
 
-### Next session
-Dev server running (`./serve.sh`), https address from `tailscale serve status`, phones on
-`/tests/radio.html?phone=a` and `?phone=b`, green button tapped on each. Then:
+### What was done, 2026-12-24 to 27
+1. **Radio test loop:** Claude plays sounds and messages on one phone, the user carries them through two מ.ק,
+   the other phone records, the laptop analyzes; we discuss, improve, repeat. `tests/radio.html`, `tools/radio.py`.
+   Hardware: two iPhones, two מ.ק, built-in speakers and mics (no handset or cable).
+2. **Radio channel field (1–10)**, asked for by the user. It is only a memory key: the app remembers the
+   speed per channel. It cannot make sending faster, because the voice path is the same on every channel.
+3. **Field test** with the old modem (500 m, one pair of radios, 2026-12-25). Findings: README, "What real
+   radios showed". Recordings: `captures/radio-1225-*`; the old modem and its test sets: `captures/old-modem/`.
+4. **New modem:** one ladder of ten speeds, 73–8766 bit/s; 1–3 FSK, 4–10 OFDM + LDPC. One slider and four
+   buttons. They replaced the FSK-frequency slider (which the user had asked for) and the three Turbo levels.
+   Only speeds 1 and 3 are understood by older versions, so both phones need the new one.
+5. Removed 18 test pages and tools that worked only with the old modem (still in git history).
 
-1. `tools/radio.py phones`: both must be ready
-2. `tools/radio.py run sound --label "no radio"` and `run speeds --label "no radio"`, phones ~20 cm apart
-3. `tools/radio.py run leak`: phones in separate rooms, no PTT; nothing may be heard
-4. `tools/radio.py run sound --label "radio, close"`, then `compare` it with the no-radio run
-5. `tools/radio.py run speeds --label "radio, close" --reps 3`
-6. `tools/radio.py run message --label "radio, close"`
+## Next steps, in order
+1. **Two iPhones side by side, no מ.ק.** The public app, updated until the 1–10 speed slider shows. Phones close together, speeds 5, 6, 7, then 8.
+   - What to check: messages arrive, and appear soon after the sound ends. On the laptop the live receiver
+     needs under 0.1 of real time when frames decode and up to 0.5 when they fail; not measured on a phone.
+   - טורבו (8–10) may well fail here without anything being broken: on our recordings without radios (1 m apart)
+     speed 6 passed 85% of the frames, speed 7 58%, speed 8 none. That says nothing about a link through radios.
+2. **Real radios.** Dev server running, phone A (sender) on `/tests/radio.html?phone=a`, phone B (receiver) on
+   `?phone=b`, green button tapped on each.
+   - `systemd-inhibit tools/radio.py session tests/radio/session.json` in the background (5 steps; `--from N`
+     resumes): all fast speeds, full messages, slow speeds, other direction, weak link.
+   - Free experiments: `tools/radio.py freemode` opens the normal app with a recorder on both phones;
+     `tools/radio.py free` reports on them.
+   - Compare the SNR each speed needed with `NEEDS` in `src/modem/linkquality.js`, discuss, then change.
 
-`run` waits for the user to tap התחל on the sending phone (up to 15 min), so run it in the background.
-Keep phone positions and volumes the same between runs, and put them in the label.
+### Lessons from the first field test
+- Leaving the page or a phone call stops iPhone audio. The page now restarts it, but this was never seen
+  working on an iPhone. Do not write to Claude from a phone that is running a test.
+- Keep a series under 15 minutes, most important steps first, one simple grip for all steps: the placement
+  instructions on the screen were not followed. Do not move the phones between presses. Laptop on mains power.
+- `captures/NOTES-1225.md` says which runs are not valid comparisons. Read it before using the recordings.
 
-Later: tune the modem and simulator offline on the recordings (keep some aside for checking), test old
-against new with `--defs`, then distance with squelch on and off, then real use of the normal app.
-What to look for: the profiles were tuned for room echo at 1 m; through the radio, limiting,
-distortion and noise may matter more. Turbo is most at risk.
+## Open questions and ideas for more speed
+- **Warm-up:** 400 ms is a quarter of a 1.7 s message. The few valid presses lost only 30–50 ms. Measure again
+  with the `sound` test (press PTT only when the screen turns red), then shorten it.
+- **Speed advice is careful:** on random radio links it averages 3126 bit/s, the best speed for each link 4378.
+  Idea: after a clean message, suggest one speed higher.
+- **Loudness:** above a low level the radio gets hardly any louder, only more distorted. Try `--gain` below 1.
+- **Very weak links** are no better than with the old modem: both deliver 76.7% of the messages.
+- On 3% of the random radio links the new app was not faster. Not looked into.
+- Safari does not report whether its auto gain and noise suppression are off (agc/ns = None); check it with
+  the rising-volume part of the `sound` test.
+- Not measured: longer distance, squelch on and off, other radios and phones, real use of the app.
 
 ## Commands
 - `./serve.sh`: dev server on port 8642
 - `tests/run.sh`: unit tests (server must be running)
+- `tests/run.sh 'tests/links.html?links=20'`: every speed on random links; run it after any modem change
 - `python3 tools/build.py && python3 tests/offline_check.py`: installable app
 - `tools/radio.py --help`: radio tests
+
+On this laptop only (not in git), `captures/lab/` repeats the comparisons in the README; its saved results are in `out/`:
+- `gjs -m captures/lab/field.js new '[5,6,7,8]' radio`: the signal rebuilt through the field recordings (`room` =
+  the ones without radios; `old '["normal","fast","turbo"]'` = the old modem). Speeds 1 and 3–10 on `radio` now
+  give 90, 93, 92, 91, 84, 36, 26, 14, 0%.
+- `captures/lab/deliver-run.sh` (whole deliveries, old against new) and `exam-run.sh` (all speeds on random links).
+- Random links already used: 1–420 and 1001–1120 for design, 20001–20300, 30001–30030, 40001–40300 and
+  50001–50005 for tests. Start a new exam from 60001.

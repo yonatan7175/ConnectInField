@@ -1,18 +1,16 @@
-// Message container: what we send, encoded compactly, split into frames and
-// reassembled on the other side.
+// Message container: what we send, encoded compactly, cut into blocks that travel in frames, and
+// put together again on the other side.
 //
 // container = [type][flags][body...][crc32 of everything before]
 //   type: 1 text, 2 sick list, 3 file
 //   flags: bit0 = body is deflate-compressed, bit1 = text fields are UTF-8
 //          (otherwise a 1-byte Hebrew code page, half the size of UTF-8)
 import { crc32 } from './fec.js';
-import { MAX_FRAMES } from './profiles.js';
 import { packFrame } from './frame.js';
 import { encodeRepair, decodeErasure } from './erasure.js';
 
 export const TYPE = { text: 1, sicklist: 2, file: 3 };
 export const STATUSES = ['גימלים', 'מרפאה', 'בית חולים', 'פטור', 'חזר לשירות', 'אחר'];
-export { MAX_FRAMES };
 
 // ---------- text: 1-byte Hebrew code page (ISO-8859-8 layout) or UTF-8 ----------
 const isCodePage = (s) => [...s].every((ch) => {
@@ -165,161 +163,107 @@ export async function decodeMessage(bytes) {
   throw new Error('unknown message type ' + type);
 }
 
-/** Number of repair frames for k data frames at the given ratio (0 = none). */
-export function repairCount(k, ratio) {
-  if (!ratio) return 0;
-  return Math.min(256 - k, Math.max(1, Math.ceil(k * ratio)));
+// ---------- blocks and frames ----------
+// The message is cut into k blocks. After them come repair blocks (erasure.js), as many as we
+// like: any k different blocks rebuild the message. So every new frame helps a receiver,
+// whichever ones it lost, and it only has to say how many blocks it still needs.
+
+const NUMBERS = 256; // block numbers the erasure code has
+
+/** Repair frames to add to n frames, for a share like 0.25 (0 = none). */
+export const repairCount = (n, ratio) => (ratio ? Math.max(1, Math.ceil(n * ratio)) : 0);
+
+/** How many blocks and frames a message of this size takes, repair included. */
+export function sizeOf(bytes, profile, repairRatio = 0) {
+  const k = Math.max(1, Math.ceil(bytes.length / profile.block));
+  const data = Math.ceil(k / profile.blocks);
+  return { k, data, frames: data + repairCount(data, repairRatio) };
 }
 
-/**
- * Splits container bytes into packed frames for the given profile: k data
- * frames (idx 0..k-1), then m repair frames (idx k..k+m-1) from the erasure
- * code. A repair frame's len byte carries the length of the last data frame.
- */
-export function toFrames(bytes, msgId, profile, repairRatio = 0) {
-  const P = profile.payload;
-  const k = Math.max(1, Math.ceil(bytes.length / P));
-  if (k > MAX_FRAMES) throw new Error(`message too large for ${profile.name}: ${bytes.length} B (max ${profile.maxBytes} B)`);
-  const frames = [];
-  const blocks = [];
-  for (let i = 0; i < k; i++) {
-    const payload = bytes.slice(i * P, (i + 1) * P);
-    const padded = new Uint8Array(P);
-    padded.set(payload);
-    blocks.push(padded);
-    frames.push(packFrame({ msgId, idx: i, count: k, payload }, profile));
-  }
-  const lastLen = bytes.length - (k - 1) * P;
-  const repair = encodeRepair(blocks, repairCount(k, repairRatio));
-  repair.forEach((blk, i) => {
-    frames.push(packFrame({ msgId, idx: k + i, count: k, payload: blk, len: lastLen }, profile));
+/** n frames with the blocks from number `start` on. Fewer when the block numbers (0..255) run out. */
+function framesFrom(bytes, msgId, profile, start, n) {
+  const { block, blocks } = profile;
+  const { k } = sizeOf(bytes, profile);
+  const message = Array.from({ length: k }, (_, i) => {
+    const b = new Uint8Array(block); // the last one is padded with zeros
+    b.set(bytes.subarray(i * block, (i + 1) * block));
+    return b;
   });
-  return frames;
+  n = Math.min(n, Math.floor((NUMBERS - start) / blocks));
+  const from = Math.max(k, start), end = start + n * blocks;
+  const repair = end > from ? encodeRepair(message, end - from, from) : [];
+  return Array.from({ length: n }, (_, f) => {
+    const idx = start + f * blocks;
+    const data = new Uint8Array(blocks * block);
+    for (let j = 0; j < blocks; j++) data.set(message[idx + j] ?? repair[idx + j - from], j * block);
+    const last = Math.min(idx + blocks, k) - 1; // the last message block in this frame, or of all
+    const len = last === k - 1 ? bytes.length - last * block : block;
+    return packFrame({ msgId, idx, count: k, len, data }, profile);
+  });
 }
 
-/** Collects decoded frames (from one or more receptions) into a message. */
-/** Largest frame index the erasure code supports (rows 0..255). */
-export const MAX_ROW = 255;
-
-/**
- * n NEW repair frames (rows start..start+n-1) for a message already sent: the answer
- * to "send N more". Every new row is useful to the receiver, whichever frames it lost.
- * Returns fewer (possibly 0) when the code has no rows left.
- */
-export function extraFrames(bytes, msgId, profile, start, n) {
-  const P = profile.payload;
-  const k = Math.max(1, Math.ceil(bytes.length / P));
-  n = Math.max(0, Math.min(n, MAX_ROW + 1 - start));
-  if (!n) return [];
-  const blocks = [];
-  for (let i = 0; i < k; i++) {
-    const padded = new Uint8Array(P);
-    padded.set(bytes.slice(i * P, (i + 1) * P));
-    blocks.push(padded);
-  }
-  const lastLen = bytes.length - (k - 1) * P;
-  return encodeRepair(blocks, n, start).map((blk, i) => packFrame({ msgId, idx: start + i, count: k, payload: blk, len: lastLen }, profile));
+/** A message's bytes -> its frames: the message itself, then repair frames. */
+export function toFrames(bytes, msgId, profile, repairRatio = 0) {
+  if (bytes.length > profile.maxBytes) throw new Error(`message too large for ${profile.name}: ${bytes.length} B (max ${profile.maxBytes} B)`);
+  return framesFrom(bytes, msgId, profile, 0, sizeOf(bytes, profile, repairRatio).frames);
 }
 
 /**
- * "Send N more": N NEW repair frames (any k frames rebuild the message, so the receiver
- * only has to say how many it still needs, not which). Past the code's last row it falls
- * back to the original frames.
+ * The answer to "send N more": frames with at least N new blocks, from number `start` on. Any
+ * speed with the same block size will do. When the numbers run out, the first ones go again.
  */
-export function moreFrames(bytes, msgId, profile, from, n, allFrames) {
-  const list = extraFrames(bytes, msgId, profile, from, n);
-  for (let i = 0; list.length < n && i < allFrames.length; i++) list.push(allFrames[i]);
-  return list;
+export function moreFrames(bytes, msgId, profile, start, blocks) {
+  const n = Math.ceil(blocks / profile.blocks);
+  const list = framesFrom(bytes, msgId, profile, start, n);
+  return list.length < n ? [...list, ...framesFrom(bytes, msgId, profile, 0, n - list.length)] : list;
 }
 
+/** Collects the blocks of decoded frames, from one or more transmissions, into a message. */
 export class Assembler {
   constructor() {
     this.msgId = null;
-    this.count = null; // k, the number of data frames
-    this.parts = new Map(); // data idx -> payload
-    this.raw = new Map(); // data idx -> padded payload
-    this.repairs = new Map(); // repair idx -> padded payload
-    this.lastLen = null;
+    this.count = null; // k: this many blocks rebuild the message
+    this.blocks = new Map(); // number -> bytes
+    this.lastLen = null; // bytes in use in block k - 1
   }
   add(frames) {
     const ok = frames.filter((f) => f.ok);
-    if (this.msgId === null && ok.length) {
+    if (this.msgId === null && ok.length) { // a recording may hold several messages: take the main one
       const votes = new Map();
       for (const f of ok) votes.set(f.msgId, (votes.get(f.msgId) || 0) + 1);
       this.msgId = [...votes.entries()].sort((a, b) => b[1] - a[1])[0][0];
     }
-    let added = 0;
-    for (const f of ok) {
-      if (f.msgId !== this.msgId) continue;
-      this.count = f.count;
-      if (f.idx < f.count) {
-        if (this.parts.has(f.idx)) continue;
-        this.parts.set(f.idx, f.payload);
-        this.raw.set(f.idx, f.raw);
-        if (f.idx === f.count - 1) this.lastLen = f.payload.length;
-      } else {
-        if (this.repairs.has(f.idx)) continue;
-        this.repairs.set(f.idx, f.raw);
-        this.lastLen ??= f.payload.length;
-      }
-      added++;
+    for (const { msgId, idx, count, len, data, profile } of ok) {
+      if (msgId !== this.msgId) continue;
+      this.count = count;
+      for (let j = 0; j < profile.blocks; j++) this.blocks.set(idx + j, data.subarray(j * profile.block, (j + 1) * profile.block));
+      if (idx + profile.blocks >= count) this.lastLen = len;
     }
-    return added;
   }
-  /** Distinct useful frames received (data + repair). */
+  /** Different blocks received. */
   get received() {
-    return this.parts.size + this.repairs.size;
+    return this.blocks.size;
   }
-  /** Data frames not received (they may still be rebuilt from repair frames). */
-  get missing() {
-    if (this.count === null) return null;
-    const m = [];
-    for (let i = 0; i < this.count; i++) if (!this.parts.has(i)) m.push(i);
-    return m;
-  }
-  /** How many more frames (of any kind) are needed to rebuild the message. */
+  /** How many more blocks (any of them) are needed to rebuild the message. */
   get need() {
     return this.count === null ? null : Math.max(0, this.count - this.received);
   }
   get complete() {
-    return this.count !== null && this.received >= this.count;
+    return this.need === 0;
   }
-  /** Data frames that were lost but rebuilt from repair frames. */
+  /** Message blocks that were lost but rebuilt from repair blocks. */
   get rebuilt() {
-    return this.complete ? this.count - this.parts.size : 0;
+    return this.complete ? this.count - [...this.blocks.keys()].filter((i) => i < this.count).length : 0;
   }
-  /**
-   * Which data frames to send again: as many as are still needed, plus the same
-   * share of extra frames as the repair ratio. null = nothing known, send all.
-   */
-  resendPlan(ratio = 0) {
-    if (this.count === null) return null;
-    const need = this.need;
-    if (!need) return [];
-    return this.missing.slice(0, need + (ratio ? Math.ceil(need * ratio) : 0));
-  }
-  /** How many frames to ask for: what is still needed plus a margin for losses. */
+  /** How many blocks to ask for: what is still needed, and a margin for losses. */
   askFor(margin = 0.25) {
-    const need = this.need;
-    if (need === null) return null;
-    return need ? need + Math.ceil(need * margin) : 0;
+    return this.need === null ? null : Math.ceil(this.need * (1 + margin));
   }
   bytes() {
-    let blocks;
-    if (this.parts.size === this.count) {
-      blocks = [...Array(this.count).keys()].map((i) => this.parts.get(i));
-    } else {
-      const all = new Map([...this.raw, ...this.repairs]);
-      blocks = decodeErasure(all, this.count);
-      blocks[this.count - 1] = blocks[this.count - 1].slice(0, this.lastLen);
-    }
-    const total = blocks.reduce((a, c) => a + c.length, 0);
-    const out = new Uint8Array(total);
-    let p = 0;
-    for (const c of blocks) {
-      out.set(c, p);
-      p += c.length;
-    }
-    return out;
+    const blocks = decodeErasure(this.blocks, this.count);
+    const size = blocks[0].length;
+    const out = new Uint8Array(size * this.count);
+    blocks.forEach((b, i) => out.set(b, i * size));
+    return out.subarray(0, size * (this.count - 1) + this.lastLen);
   }
 }

@@ -1,12 +1,13 @@
-// Turns frames into audio: [warm-up tone] then, per frame, [sync chirp][FSK symbols].
+// Turns frames into sound: a warm-up tone, then the frames one after the other.
 import { SR, AMP, CHIRP_F0, CHIRP_F1 } from './profiles.js';
 import { frameToSymbols } from './frame.js';
-import { ofdmModulate } from './ofdm.js';
+import { PREAMBLE, ofdmSound } from './ofdm.js';
 
 const chirpCache = new Map();
 
-/** In-phase and quadrature chirp templates (tapered), used by both sides. */
-export function chirpRef(profile) {
+/** What marks the start of a frame, and its quarter-turn twin: used by both sides. */
+export function syncRef(profile) {
+  if (profile.kind === 'ofdm') return PREAMBLE;
   const L = profile.chirpLen;
   let c = chirpCache.get(L);
   if (c) return c;
@@ -28,59 +29,47 @@ export function chirpRef(profile) {
   return c;
 }
 
+/** Steady tone in the middle of the band: the radio is fully keyed, and its gain settled, when data begins. */
+function warmupSound(n, profile) {
+  const w = (2 * Math.PI * warmupTone(profile)) / SR, fade = 0.01 * SR;
+  return Float32Array.from({ length: n }, (_, i) => AMP * Math.min(1, i / fade, (n - 1 - i) / fade) * Math.sin(w * i));
+}
+export const warmupTone = ({ tones }) => tones[tones.length >> 1]; // Hz
+
+/** An FSK frame: sync chirp, then one tone per symbol. */
+function fskSound(symbols, profile) {
+  const { sps, hop, tones, chirpLen, frameLen } = profile;
+  const out = new Float32Array(frameLen);
+  out.set(syncRef(profile).I);
+  let phase = 0;
+  symbols.forEach((v, s) => {
+    const dp = (2 * Math.PI * tones[v * hop + (s % hop)]) / SR;
+    for (let n = 0; n < sps; n++) {
+      out[chirpLen + s * sps + n] = Math.sin(phase);
+      phase += dp;
+    }
+  });
+  // Short fade-out so the jump into the next chirp does not click.
+  const fo = Math.min(16, sps >> 2);
+  for (let n = 1; n <= fo; n++) out[frameLen - n] *= n / (fo + 1);
+  return out.map((v) => AMP * v);
+}
+
 /**
- * frames: array of frame byte arrays (already packed).
+ * frames: packed frames (byte arrays), all of this profile.
  * Returns the samples and a layout describing where everything is.
  */
 export function modulate(profile, frames, { warmupMs = 300, tailMs = 100 } = {}) {
-  if (profile.kind === 'ofdm') return ofdmModulate(profile, frames, { warmupMs, tailMs });
-  const { sps, tones, frameLen, chirpLen } = profile;
-  const warm = Math.round((warmupMs / 1000) * SR);
-  const tail = Math.round((tailMs / 1000) * SR);
-  const total = warm + frames.length * frameLen + tail;
-  const out = new Float32Array(total);
-  const chirp = chirpRef(profile);
-
-  // Warm-up: steady tone so the radio is fully keyed before data begins.
-  const warmF = tones[tones.length >> 1];
-  const fade = Math.round(0.01 * SR);
-  let phase = 0;
-  for (let n = 0; n < warm; n++) {
-    let w = 1;
-    if (n < fade) w = n / fade;
-    else if (n >= warm - fade) w = (warm - 1 - n) / fade;
-    out[n] = AMP * w * Math.sin(phase);
-    phase += (2 * Math.PI * warmF) / SR;
-  }
-
-  const layout = { warmup: warm, frames: [], total };
-  let pos = warm;
-  for (const fb of frames) {
-    const symbols = frameToSymbols(fb, profile);
-    for (let n = 0; n < chirpLen; n++) out[pos + n] = AMP * chirp.I[n];
-    const dataStart = pos + chirpLen;
-    phase = 0;
-    for (let s = 0; s < symbols.length; s++) {
-      const dp = (2 * Math.PI * tones[symbols[s] * profile.hop + (s % profile.hop)]) / SR;
-      const base = dataStart + s * sps;
-      for (let n = 0; n < sps; n++) {
-        out[base + n] = AMP * Math.sin(phase);
-        phase += dp;
-      }
-    }
-    // Short fade-out so the jump into the next chirp does not click.
-    const end = dataStart + symbols.length * sps;
-    const fo = Math.min(16, sps >> 2);
-    for (let n = 1; n <= fo; n++) out[end - n] *= n / (fo + 1);
-    layout.frames.push({
-      chirpStart: pos,
-      dataStart,
-      end,
-      symbols,
-      idx: fb[2],
-      bytes: fb,
-    });
-    pos += frameLen;
-  }
-  return { samples: out, layout };
+  const warmup = Math.round((warmupMs / 1000) * SR);
+  const total = warmup + frames.length * profile.frameLen + Math.round((tailMs / 1000) * SR);
+  const samples = new Float32Array(total);
+  samples.set(warmupSound(warmup, profile));
+  const layout = { warmup, total, frames: [] };
+  frames.forEach((bytes, i) => {
+    const symbols = frameToSymbols(bytes, profile);
+    const start = warmup + i * profile.frameLen;
+    samples.set(profile.kind === 'ofdm' ? ofdmSound(symbols, profile) : fskSound(symbols, profile), start);
+    layout.frames.push({ start, dataStart: start + syncRef(profile).L, end: start + profile.frameLen, symbols, idx: bytes[2], bytes });
+  });
+  return { samples, layout };
 }

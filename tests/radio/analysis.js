@@ -1,10 +1,10 @@
 // Turns a recording of a suite (signals.js) into numbers: what the radio did to the sound.
-import { SR, PROFILES, makeProfile } from '../../src/modem/profiles.js';
+import { SR, speed } from '../../src/modem/profiles.js';
 import { demodulate } from '../../src/modem/demodulator.js';
 import { frameToSymbols } from '../../src/modem/frame.js';
-import { warmupSnr, cn0ToSnr } from '../../src/modem/linkquality.js';
+import { recordingSnr } from '../../src/modem/linkquality.js';
 import { fft, hann, psdDb, xcorr } from '../../src/dsp/fft.js';
-import { marker, chirp, TWO_TONE, KEYUP } from './signals.js';
+import { marker, chirp, TWO_TONE, KEYUP, PROBE, probeEmpty } from './signals.js';
 
 const dB = (p) => 10 * Math.log10(Math.max(p, 1e-14)); // power -> dB
 const med = (a) => { const b = a.filter(Number.isFinite).sort((x, y) => x - y); return b.length ? b[b.length >> 1] : null; };
@@ -137,6 +137,65 @@ function analyzeTones(items, cut) {
   return res;
 }
 
+/**
+ * Capacity probe. For each drive level: signal and SINAD (signal / (noise + distortion)) per
+ * 200 Hz band, and the bit rate those SINADs allow with a realistic code (6 dB from Shannon).
+ */
+function analyzeProbe(items, cut) {
+  const { n: N, kLo, kHi, periods, rms } = PROBE;
+  const df = SR / N, GAP = 4;
+  return rms.map((lv) => {
+    const runs = items.filter((t) => t.kind === 'probe' && t.rms === lv);
+    const S = new Float64Array(N), V = new Float64Array(N), E = new Float64Array(N);
+    for (const t of runs) {
+      const x = cut(t, N / SR - 0.01, -0.01); // 10 ms early: inside the settled, periodic part
+      const Y = [];
+      for (let p = 0; p < periods - 1; p++) {
+        const re = Float64Array.from(x.subarray(p * N, (p + 1) * N)), im = new Float64Array(N);
+        fft(re, im);
+        Y.push({ re, im });
+      }
+      // Clock difference: a phase step per period that grows with frequency.
+      let num = 0, den = 0;
+      for (let k = kLo; k <= kHi; k++) {
+        if (probeEmpty(k)) continue;
+        let r = 0, i = 0;
+        for (let p = 1; p < Y.length; p++) {
+          r += Y[p].re[k] * Y[p - 1].re[k] + Y[p].im[k] * Y[p - 1].im[k];
+          i += Y[p].im[k] * Y[p - 1].re[k] - Y[p].re[k] * Y[p - 1].im[k];
+        }
+        num += Math.hypot(r, i) * Math.atan2(i, r) * k;
+        den += Math.hypot(r, i) * k * k;
+      }
+      const b = den ? num / den : 0;
+      for (let k = kLo; k <= kHi; k++) {
+        let mr = 0, mi = 0, e = 0;
+        for (let p = 0; p < Y.length; p++) {
+          const c = Math.cos(b * k * p), s = -Math.sin(b * k * p);
+          mr += (Y[p].re[k] * c - Y[p].im[k] * s) / Y.length;
+          mi += (Y[p].re[k] * s + Y[p].im[k] * c) / Y.length;
+          e += (Y[p].re[k] ** 2 + Y[p].im[k] ** 2) / Y.length;
+        }
+        const m = mr * mr + mi * mi;
+        const v = Math.max(0, (e - m) * (Y.length / (Y.length - 1)));
+        S[k] += Math.max(0, m - v / Y.length) / runs.length;
+        V[k] += v / runs.length;
+        E[k] += e / runs.length;
+      }
+    }
+    // Noise + distortion at k: the empty carriers around it.
+    const bad = (k) => { let a = 0, c = 0; for (let j = k - 12; j <= k + 12; j++) if (j >= kLo && j <= kHi && probeEmpty(j)) { a += E[j]; c++; } return Math.max(a / c, 1e-9); };
+    const rate = (lo, hi) => { let r = 0; for (let k = Math.max(kLo, Math.ceil(lo / df)); k <= Math.min(kHi, hi / df); k++) if (!probeEmpty(k)) r += df * Math.log2(1 + S[k] / bad(k) / GAP) * (8 / 7); return Math.round(r); };
+    const bands = [];
+    for (let f = 200; f < 3600; f += 200) {
+      let s = 0, d = 0, v = 0, c = 0;
+      for (let k = Math.ceil(f / df); k < (f + 200) / df; k++) if (k >= kLo && k <= kHi && !probeEmpty(k)) { s += S[k]; d += bad(k); v += V[k]; c++; }
+      if (c) bands.push({ f, db: r1(dB(s / c)), snr: r1(dB(s / Math.max(v, 1e-9))), sinad: r1(dB(s / d)) });
+    }
+    return { rms: lv, bitrate: rate(200, 3700), bitrateTurboBand: rate(600, 2000), bitrateWide: rate(400, 2800), bands };
+  });
+}
+
 function analyzeSteady(item, cut) {
   const x = cut(item, 0.3, 0.1), B = 400; // 50 ms
   const lev = [], ph = [];
@@ -181,31 +240,29 @@ function analyzeKeyup(item, cut) {
 }
 
 function analyzeFrames(item, x, pos) {
-  const prof = Object.keys(item.def).length === 1 ? PROFILES[item.def.id] : makeProfile(item.def);
+  const p = speed(item.step);
   const a = Math.max(0, Math.round(pos + (item.at - 0.15) * SR));
   const seg = x.subarray(a, Math.max(a, Math.min(x.length, Math.round(pos + (item.at + item.sec + 0.15) * SR))));
-  const d = demodulate(seg, prof);
+  const d = demodulate(seg, p);
   const sent = item.frames.map((h) => Uint8Array.from(h.match(/../g).map((b) => parseInt(b, 16))));
   const id = (sent[0][0] << 8) | sent[0][1];
-  const ok = new Map();
-  for (const f of d.frames) if (f.ok && f.msgId === id && f.idx < sent.length) ok.set(f.idx, f);
-  // Symbol errors, matched by position.
+  const ok = new Set(d.frames.filter((f) => f.ok && f.msgId === id).map((f) => f.idx / p.blocks));
+  // Values received wrong before error correction. Frames are matched by position.
   let err = 0, tot = 0;
   sent.forEach((bytes, i) => {
-    const want = (0.15 + 0.4) * SR + i * prof.frameLen;
-    const f = d.frames.find((g) => Math.abs(g.pos - want) < 0.1 * SR);
-    if (!f?.decisions) return;
-    const t = frameToSymbols(bytes, prof);
-    for (let s = 0; s < t.length; s++) if (f.decisions[s] !== t[s]) err++;
+    const want = (0.15 + 0.4) * SR + i * p.frameLen;
+    const f = d.frames.find((g) => g.profile === p && Math.abs(g.pos - want) < 0.1 * SR);
+    if (!f) return;
+    const t = frameToSymbols(bytes, p);
+    t.forEach((v, s) => { err += f.decisions[s] !== v; });
     tot += t.length;
   });
-  const wu = d.peaks.length ? warmupSnr(seg, d.peaks[0], prof.tones[prof.tones.length >> 1]) : null;
-  const link = [...ok.values()].filter((f) => f.link?.cn0 != null).map((f) => cn0ToSnr(f.link.cn0));
+  const snr = d.frames.map((f) => f.snr).filter((v) => v != null);
   return {
-    id: prof.id, sent: sent.length, ok: ok.size, lost: sent.map((_, i) => i).filter((i) => !ok.has(i)),
-    ser: tot ? +((100 * err) / tot).toFixed(2) : null, bitsPerSec: Math.round(prof.netBps),
-    warmSnr: r1(wu?.snr), linkMin: link.length ? r1(Math.min(...link)) : null, linkMed: r1(med(link)),
-    ...(item.need ? { need: item.need, delivered: ok.size >= item.need } : {}),
+    id: p.name, sent: sent.length, ok: ok.size, lost: sent.map((_, i) => i).filter((i) => !ok.has(i)),
+    ser: tot ? +((100 * err) / tot).toFixed(2) : null, bitsPerSec: Math.round(p.netBps),
+    snr: r1(recordingSnr(seg, d, p)), snrMin: snr.length ? r1(Math.min(...snr)) : null,
+    ...(item.need ? { need: item.need, delivered: ok.size * p.blocks >= item.need } : {}),
   };
 }
 
@@ -223,6 +280,7 @@ export function analyze(x, meta, starts) {
     const has = (k) => p.items.find((t) => t.kind === k);
     const o = { name: p.name, rho: al.found.filter((m) => m.press === i).map((m) => +m.v.toFixed(2)) };
     if (has('step')) o.tones = analyzeTones(p.items, cut);
+    if (has('probe')) o.probe = analyzeProbe(p.items, cut);
     if (has('steady')) o.steady = analyzeSteady(has('steady'), cut);
     if (has('keyup')) o.keyup = analyzeKeyup(has('keyup'), cut);
     if (has('frames')) o.frames = analyzeFrames(has('frames'), x, al.pos[i]);

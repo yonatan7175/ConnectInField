@@ -1,0 +1,12 @@
+<!DOCTYPE html>
+<script>
+// The normal app (index.html, unchanged) with the recorder of free experiments (radio/spy.js).
+// ?phone=a sends, ?phone=b listens; both can do either.
+if (!location.hash) history.replaceState(null, '', location.search + (/phone=b/.test(location.search) ? '#rx' : '#tx'));
+const x = new XMLHttpRequest();
+x.open('GET', '/index.html', false);
+x.send();
+document.write(x.responseText
+  .replace(/(href|src)="(css|src)\//g, '$1="/$2/')
+  .replace('<script type="module"', '<script type="module" src="/tests/radio/spy.js"><\/script><script type="module"'));
+</script>

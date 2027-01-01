@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>All speeds on random links</title></head>
+<body style="font-family: monospace; background:#111; color:#ddd">
+<h3>All speeds on random links (?kinds=radio,hard&amp;links=20&amp;from=1&amp;speeds=4,5,6)</h3>
+<pre id="out">running…</pre>
+<script type="module">
+// The modem's exam (links.js). For every kind of link: the share of frames that arrived at each
+// speed, what following the receiver's recommendation gives, and how long decoding takes (only in
+// a normal browser window: tests/run.sh uses a virtual clock).
+import { SPEEDS, DEFAULT, speed } from '../src/modem/profiles.js';
+import { modulate } from '../src/modem/modulator.js';
+import { demodulate } from '../src/modem/demodulator.js';
+import { toFrames } from '../src/modem/message.js';
+import { recordingSnr, recommend } from '../src/modem/linkquality.js';
+import { mulberry32 } from '../src/dsp/rng.js';
+import { KINDS, randomLink, pass } from './links.js';
+
+const q = new URLSearchParams(location.search);
+const list = (k, all) => (q.has(k) ? q.get(k).split(',') : all);
+const links = +(q.get('links') ?? 20), from = +(q.get('from') ?? 1), F = 4;
+const steps = list('speeds', SPEEDS.map((p) => p.step)).map(Number);
+const lines = [`${links} links of each kind, ${F} frames at each speed`, ''.padEnd(8) + steps.map((s) => String(s).padStart(7)).join('') + '   recommended after a message at ' + DEFAULT.name];
+const show = () => { document.getElementById('out').textContent = lines.join('\n'); };
+const pc = (v) => `${Math.round(100 * v)}%`;
+
+const sounds = new Map(steps.map((step) => {
+  const p = speed(step), r = mulberry32(11);
+  const bytes = Uint8Array.from({ length: p.block * p.blocks * F }, () => 256 * r());
+  return [step, modulate(p, toFrames(bytes, 77, p), { warmupMs: 400 }).samples];
+}));
+const msPerFrame = new Map(steps.map((s) => [s, 0]));
+for (const kind of list('kinds', KINDS)) {
+  const sum = new Map(steps.map((s) => [s, 0]));
+  const rec = { n: 0, step: 0, ok: 0, bps: 0 };
+  for (let seed = from; seed < from + links; seed++) {
+    const link = randomLink(seed, kind);
+    const got = new Map();
+    let next = null;
+    for (const step of steps) {
+      const p = speed(step);
+      const { rx } = pass(sounds.get(step), link);
+      const t = performance.now();
+      const d = demodulate(rx, p);
+      msPerFrame.set(step, msPerFrame.get(step) + (performance.now() - t) / F);
+      got.set(step, new Set(d.frames.filter((f) => f.ok && f.msgId === 77).map((f) => f.idx)).size / F);
+      sum.set(step, sum.get(step) + got.get(step) / links);
+      if (p === DEFAULT) next = recommend({ snr: recordingSnr(rx, d, p), step, lost: 1 - got.get(step) }).step;
+    }
+    if (got.has(next)) {
+      rec.n++;
+      rec.step += next;
+      rec.ok += got.get(next);
+      rec.bps += got.get(next) * speed(next).netBps;
+    }
+    await new Promise((r) => setTimeout(r));
+  }
+  lines.push(kind.padEnd(8) + steps.map((s) => pc(sum.get(s)).padStart(7)).join('') + (rec.n ? `   speed ${(rec.step / rec.n).toFixed(1)} on average: ${pc(rec.ok / rec.n)} of frames, ${Math.round(rec.bps / rec.n)} bit/s` : ''));
+  show();
+}
+const total = links * list('kinds', KINDS).length;
+lines.push('ms/frame'.padEnd(8) + steps.map((s) => (msPerFrame.get(s) / total).toFixed(0).padStart(7)).join(''));
+lines.push('frame ms'.padEnd(8) + steps.map((s) => (1000 * speed(s).frameSec).toFixed(0).padStart(7)).join(''));
+show();
+document.body.dataset.done = '1';
+</script>
+</body>
+</html>

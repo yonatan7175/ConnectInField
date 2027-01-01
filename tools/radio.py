@@ -5,10 +5,13 @@ phones (?phone=a and ?phone=b).
 
   tools/radio.py phones                              are both phones ready?
   tools/radio.py run sound  --label "no radio"       measure the channel (3 presses)
-  tools/radio.py run speeds --label "5 m" --reps 3   frames of every speed (or --defs FILE.json)
+  tools/radio.py run speeds --label "5 m" --reps 3   frames at every speed (or --speeds 5,7,8)
   tools/radio.py run message                         a full message at every speed
   tools/radio.py run leak                            no PTT: nothing may arrive
   tools/radio.py run speeds --sim '{"rangeKm":8}'    same test through the simulator, no phones
+  tools/radio.py run probe                           how many bit/s this link could carry
+  tools/radio.py session tests/radio/session.json [--from 4]   a guided series
+  tools/radio.py freemode | free                     open the recorded normal app | report on it
   tools/radio.py show RUN | compare RUN RUN | list
 Options: --dir ab|ba, --gain 0.5 (digital volume), --auto (start without a tap).
 Every run is kept in captures/ (never committed): RUN.json (settings + result), RUN.f32 (audio).
@@ -71,12 +74,18 @@ def problems(phone):
     return None
 
 
+class Skipped(Exception):
+    pass
+
+
 def wait(phone, event, since, timeout):
     end = time.time() + timeout
     while time.time() < end:
         for r in get(f"/api/reports?since={since}"):
             if r.get("role") in ("a", "b") and r["event"] == "error":
                 sys.exit(f"phone {r['role'].upper()} error: {r.get('error')}")
+            if r.get("role") == phone and r["event"] == "skipped":
+                raise Skipped
             if r.get("role") == phone and r["event"] == event:
                 return r
         time.sleep(0.5)
@@ -91,14 +100,11 @@ def run(a):
             sys.exit("\n".join(bad))
     name = f"radio-{time.strftime('%m%d-%H%M%S')}-{a.suite}"
     opts = {"suite": a.suite, "seed": a.seed if a.seed is not None else int(time.time()) % 256}
-    for k in ("frames", "reps", "rows"):
-        if getattr(a, k) is not None:
+    for k in ("frames", "reps", "rows", "probe", "noise"):
+        if getattr(a, k, None) is not None:
             opts[k] = getattr(a, k)
-    if a.defs:
-        with open(a.defs) as f:
-            opts["defs"] = json.load(f)
-    elif a.profiles:
-        opts["defs"] = [{"id": i} for i in a.profiles.split(",")]
+    if a.speeds:
+        opts["speeds"] = a.speeds
     os.makedirs(CAP, exist_ok=True)
     q = urllib.parse.urlencode({"name": name + "-tx", "opts": json.dumps(opts)}, quote_via=urllib.parse.quote)
     meta = page("tests/radio-gen.html?" + q, "META")
@@ -111,14 +117,16 @@ def run(a):
         reps = get("/api/reports")
         since = reps[-1]["n"] if reps else 0
         try:
-            cmd(rx_phone, cmd="rec")
-            wait(rx_phone, "recording", since, 60)
+            cmd(rx_phone, cmd="rec", title=a.title, text=a.rx_text)
+            wait(rx_phone, "recording", since, 1800)
             presses = [{k: p[k] for k in ("start", "len", "sec", "pttAt", "noPtt")} for p in meta]
-            cmd(tx_phone, cmd="play", name=name + "-tx", presses=presses, gain=a.gain, auto=a.auto)
+            cmd(tx_phone, cmd="play", name=name + "-tx", presses=presses, gain=a.gain, auto=a.auto, title=a.title, text=a.tx_text)
             wait(tx_phone, "armed", since, 60)
             print(f"{name}: {len(meta)} presses, {sum(p['sec'] for p in meta):.0f} s of sound. Waiting for phone {tx_phone.upper()}...", flush=True)
-            r["starts"] = wait(tx_phone, "played", since, 900)["starts"]
-        except (SystemExit, KeyboardInterrupt):
+            r["starts"] = wait(tx_phone, "played", since, 1800)["starts"]
+        except (SystemExit, KeyboardInterrupt, Skipped):
+            cmd(tx_phone, cmd="cancel")
+            cmd(rx_phone, cmd="cancel")
             cmd(rx_phone, cmd="stop", name="radio-aborted")  # leave the receiver ready for the next run
             raise
         time.sleep(1)
@@ -128,6 +136,107 @@ def run(a):
     r["result"] = page("tests/radio-analyze.html?" + urllib.parse.urlencode(query, quote_via=urllib.parse.quote), "RESULT")
     save(r)
     show(r)
+    if not a.sim:
+        ok, text = summary(r)
+        for ph in "ab":
+            cmd(ph, cmd="result", ok=ok, title="הניסוי נקלט" if ok else "כמעט לא נקלט", text=text)
+    return r
+
+
+def best_level(r):
+    return max(next(p["probe"] for p in r["result"]["presses"] if "probe" in p), key=lambda v: v["bitrate"])
+
+
+def summary(r):
+    """A few words in Hebrew for the phones' screens."""
+    x = r["result"]
+    if x["heard"] < x["markers"] / 2:
+        return False, f"נשמעו {x['heard']} מתוך {x['markers']} סימנים."
+    fr = [p["frames"] for p in x["presses"] if "frames" in p]
+    if fr:
+        return True, "\n".join(f"{i}: {sum(f['ok'] for f in g)}/{sum(f['sent'] for f in g)}" for i, g in group(fr).items())
+    if r["suite"] == "probe":
+        return True, f"הקשר מסוגל בערך ל-{best_level(r)['bitrate']} bit/s"
+    return True, "הניסוי הבא יופיע מיד."
+
+
+def session(a):
+    with open(a.file) as f:
+        steps = json.load(f)
+    place, done = [], []
+    for i, s in enumerate(steps, 1):
+        if i < a.start:
+            continue
+        best = max(place, default=None, key=lambda r: best_level(r)["bitrate"])
+        fill = lambda t: t and t.replace("{best}", best["label"].replace("volume", "ווליום").replace("cm", 'ס"מ') if best else "ווליום 100%, 3 ס\"מ")
+        opts = argparse.Namespace(**{"dir": "ab", "gain": 1, "frames": None, "reps": None, "rows": None, "seed": None, "speeds": None, "auto": False,
+                                     "sim": a.sim, "label": "", **{k: v for k, v in s.items() if k not in ("tx", "rx", "group")}},
+                                  title=f"ניסוי {i} מתוך {len(steps)}", tx_text=fill(s.get("tx")), rx_text=fill(s.get("rx")))
+        for attempt in range(12):
+            told = None
+            while not a.sim and (bad := [p for p in map(problems, "ab") if p]):
+                if bad != told:
+                    print("waiting: " + "; ".join(bad), flush=True)
+                    told = bad
+                time.sleep(2)
+            print(f"\n##### step {i}/{len(steps)}: {s['suite']} {s.get('label', '')}", flush=True)
+            try:
+                r = run(opts)
+            except Skipped:
+                print("skipped on the phone", flush=True)
+                break
+            except (SystemExit, OSError, subprocess.TimeoutExpired) as e:
+                print(f"step failed: {e}", flush=True)
+                time.sleep(3)
+                continue
+            if not a.sim and r["result"]["heard"] == 0:
+                print("nothing was heard, repeating the step", flush=True)
+                time.sleep(6)
+                continue
+            done.append(r["run"])
+            if s.get("group") == "place":
+                place.append(r)
+            if not a.sim:
+                time.sleep(4)  # let the result be read
+            break
+    print("\nSESSION DONE. Runs: " + " ".join(done), flush=True)
+    if not a.sim:
+        for ph in "ab":
+            cmd(ph, cmd="result", ok=True, title="רגע, ממשיכים" if a.more else "הסדרה הסתיימה", text="לא לסגור את הדף ולא להזיז את הטלפון. החלק הבא מיד מופיע." if a.more else "כל הכבוד! ההקלטות נשמרו.")
+
+
+def freemode():
+    for ph in "ab":
+        cmd(ph, cmd="goto", url=f"/tests/radio-app.html?phone={ph}")
+    print("both phones: opening the recorded normal app")
+
+
+def free(hours):
+    """Report on free experiments made with tests/radio-app.html."""
+    ev = []
+    with open(os.path.join(CAP, "reports.jsonl")) as f:
+        for line in f:
+            r = json.loads(line)
+            if str(r.get("event", "")).startswith("free-") and r["t"] > time.time() - hours * 3600:
+                ev.append(r)
+    of = lambda e: [r for r in ev if r["event"] == e]
+    with open(os.path.join(CAP, "free-index.json"), "w") as f:
+        json.dump({"tx": of("free-tx"), "rx": of("free-rx")}, f)
+    rows = page("tests/radio-free.html", "RESULT")
+    with open(os.path.join(CAP, time.strftime("free-report-%m%d-%H%M%S.json")), "w") as f:
+        json.dump({"rows": rows, "events": [r for r in ev if r["event"] != "free-rx"]}, f, ensure_ascii=False)
+    num = lambda v: "-" if v is None else f"{v:.1f}"
+    lines = [(n["at"], f"{'':8} note {n['role'].upper()}: {n['text']}") for n in of("free-note")]
+    for r in rows:
+        if r.get("error"):
+            lines.append((r["t0"], f"{'':8} {r['role'].upper()}: {r['error']}"))
+            continue
+        app = [m for m in of("free-msg") if m["msgId"] == r["msgId"] and m["role"] != r["role"]]
+        lines.append((r["t0"], f"{r['role'].upper()}  {r['msgId']:04X}  speed {r['step']:<2} {r['sec']:5.1f} s  frames {r.get('ok', '-')}/{r['sent']} (needs {r['need']})  SNR {num(r.get('snr'))}  peak {num(r.get('peak'))}  app: "
+                      + (("delivered" if app[0]["ok"] else "damaged") if app else "not delivered") + ("" if r["recorded"] else "  (NOT RECORDED: the other phone was not listening)")))
+    for t, line in sorted(lines):
+        print(time.strftime("%H:%M:%S", time.localtime(t / 1000)), line)
+    print(f"{len(rows)} transmissions, {sum(c['len'] for c in of('free-rx')) / 8000:.0f} s recorded")
 
 
 def show(r):
@@ -157,6 +266,15 @@ def show(r):
             print("  " + "\n  ".join(f"{v['in']:4d} -> {v['up']:6} / {v['down']:6}  ({v['h3']})" for v in t["levels"]))
             print("two tones, distortion products: " + ", ".join(f"{v['in']} dB: {v['imd3']} dB" for v in t["twotone"]))
             print("echo after direct sound: " + ", ".join(f"{v['ms']} ms {v['db']}" for v in t["echo"]))
+        if "probe" in p:
+            print("\n-- capacity probe: possible bit/s at 6 dB from the theoretical limit")
+            print("drive rms   200-3700   600-2000   400-2800 (speeds 4-10)")
+            for v in p["probe"]:
+                print(f"{v['rms']:9} {v['bitrate']:10} {v['bitrateTurboBand']:10} {v['bitrateWide']:10}")
+            b = best_level(r)
+            print(f"at the best level ({b['rms']}; speeds 4-6 use 0.4, 7-10 use 0.28):\n   Hz   level   SNR   signal/(noise+distortion)  [dB]")
+            for v in b["bands"]:
+                print(f"{v['f']:5d} {v['db']:7} {v['snr']:6} {v['sinad']:6}   " + "#" * max(0, round((v["sinad"] or 0) / 1.5)))
         if "steady" in p:
             s = p["steady"]
             print(f"\n-- steady tone (marker match {p['rho']}): level {s['db']} dBFS, swings {s['p5']}..+{s['p95']} dB, end vs start {s['startVsEnd']} dB, dropouts {s['dropouts']}/{s['blocks']}, clock {s['clockPpm']} ppm")
@@ -165,15 +283,14 @@ def show(r):
             print(f"\n-- PTT start (cue at 1.5 s): channel opened at {k['opened']} s, sound first heard at {k['firstHeard']} s, gap {k['gapMs']} ms")
     fr = [p["frames"] for p in x["presses"] if "frames" in p]
     if fr:
-        print("\nspeed      frames ok   symbol err   warm-up SNR  frame SNR med/min  bit/s" + ("  messages" if "need" in fr[0] else ""))
+        print("\nspeed      frames ok   values wrong   SNR / lowest   bit/s" + ("  messages" if "need" in fr[0] else ""))
         for i, g in group(fr).items():
             ser = [f["ser"] for f in g if f["ser"] is not None]
-            snr = [f["warmSnr"] for f in g if f["warmSnr"] is not None]
-            lm = [f["linkMed"] for f in g if f["linkMed"] is not None]
-            lo = [f["linkMin"] for f in g if f["linkMin"] is not None]
+            snr = [v for f in g if (v := f.get("snr", f.get("warmSnr"))) is not None]  # warmSnr: runs from before the ten speeds
+            lo = [v for f in g if (v := f.get("snrMin")) is not None]
             f1 = lambda v, fn: f"{fn(v):.1f}" if v else "-"
             mean = lambda v: sum(v) / len(v)
-            print(f"{i:10} {sum(f['ok'] for f in g):3}/{sum(f['sent'] for f in g):<3}     {f1(ser, mean):>6}%      {f1(snr, mean):>6}       {f1(lm, mean):>6}/{f1(lo, min):<6}   {g[0]['bitsPerSec']}"
+            print(f"{i:10} {sum(f['ok'] for f in g):3}/{sum(f['sent'] for f in g):<3}     {f1(ser, mean):>6}%       {f1(snr, mean):>6} / {f1(lo, min):<6}   {g[0]['bitsPerSec']}"
                   + (f"   {sum(f['delivered'] for f in g)}/{len(g)}" if "need" in g[0] else ""))
 
 
@@ -212,7 +329,7 @@ def main():
     c.add_argument("a")
     c.add_argument("b")
     p = sub.add_parser("run")
-    p.add_argument("suite", choices=["sound", "speeds", "message", "leak"])
+    p.add_argument("suite", choices=["sound", "speeds", "message", "leak", "probe", "ptt", "noise"])
     p.add_argument("--label", default="")
     p.add_argument("--dir", default="ab", choices=["ab", "ba"])
     p.add_argument("--gain", type=float, default=1)
@@ -220,10 +337,17 @@ def main():
     p.add_argument("--reps", type=int)
     p.add_argument("--rows", type=int)
     p.add_argument("--seed", type=int)
-    p.add_argument("--profiles", help="comma list, e.g. normal,fast")
-    p.add_argument("--defs", help="JSON file: list of profile definitions to compare")
+    p.add_argument("--speeds", type=lambda v: [int(i) for i in v.split(",")], help="comma list, e.g. 5,7,8 (default: all ten)")
     p.add_argument("--auto", action="store_true")
     p.add_argument("--sim", help="simulator settings as JSON instead of phones")
+    p.set_defaults(title=None, tx_text=None, rx_text=None)
+    s = sub.add_parser("session")
+    s.add_argument("file")
+    s.add_argument("--from", dest="start", type=int, default=1)
+    s.add_argument("--sim")
+    s.add_argument("--more", action="store_true", help="another part follows: tell the phones to stay")
+    sub.add_parser("freemode")
+    sub.add_parser("free").add_argument("--hours", type=float, default=6)
     a = ap.parse_args()
     if a.do == "phones":
         for ph in "ab":
@@ -235,6 +359,12 @@ def main():
                 print(f"{r['run']:36} {r['dir']} {'sim' if r.get('sim') else 'real'} {'' if r.get('result') else '(not analyzed) '}{r['label']}")
     elif a.do == "show":
         show(load(a.run))
+    elif a.do == "session":
+        session(a)
+    elif a.do == "freemode":
+        freemode()
+    elif a.do == "free":
+        free(a.hours)
     elif a.do == "compare":
         compare(load(a.a), load(a.b))
     else:

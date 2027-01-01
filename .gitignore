@@ -1,5 +1,5 @@
 # Raw test recordings from the phone and the server's test logs (large, and they may contain
-# room audio). They stay on disk; tests/calib.html etc. read them from here.
+# room audio). They stay on disk; tools/radio.py reads them from here.
 captures/
 
 # Local Claude Code settings (per machine)

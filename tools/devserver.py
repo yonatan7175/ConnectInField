@@ -1,9 +1,8 @@
-"""Static dev server (no caching) plus a small remote-test API.
+"""Static dev server (no caching) plus the small API of the radio tests.
 
-Remote tests: pages opened with ?remote=sender or ?remote=receiver poll /api/poll for
-commands and post what happens to /api/report (and recordings to /api/audio).
-Commands are queued with POST /api/cmd?role=... (see tools/remote.py).
-Everything is kept in memory and appended to captures/ for later analysis.
+The phones' page (tests/radio.html) polls /api/poll for commands and posts what happens to
+/api/report, and recordings to /api/audio. tools/radio.py queues the commands with
+POST /api/cmd?role=... Everything is kept in memory and appended to captures/ for later analysis.
 """
 import http.server
 import json

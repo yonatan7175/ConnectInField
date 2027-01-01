@@ -1,17 +1,18 @@
 // Field mode: the simple app for soldiers. Two pages:
-//   Send:   what to send, which speed, one big button (plays through the speaker for real),
-//           then "the receiver asked for N more".
+//   Send:   what to send, radio channel and speed, one big button (plays through the speaker
+//           for real), then "the receiver asked for N more".
 //   Listen: one big button; messages appear by themselves, kept on the device.
 // Development mode (the lab) is the rest of the app; both share the modem, the speaker
 // playback, the microphone monitor and the receiver worker, which app.js passes in.
-import { SR, PROFILES, PROFILE_LIST, M_CHOICES, withTones, levelOf } from '../modem/profiles.js';
+import { SR, SPEEDS, MODES, DEFAULT, speed, modeOf } from '../modem/profiles.js';
 import { modulate } from '../modem/modulator.js';
-import { encodeMessage, toFrames, moreFrames, repairCount } from '../modem/message.js';
+import { encodeMessage, toFrames, moreFrames, sizeOf } from '../modem/message.js';
 import { buildEditor, renderContent } from './editor.js';
 
 const $ = (id) => document.getElementById(id);
-const KEY = { draft: 'sheteh.field.draft', profile: 'sheteh.field.profile', tones: 'sheteh.field.tones', channel: 'sheteh.field.channel', turbo: 'sheteh.field.turboByChannel', inbox: 'sheteh.field.inbox' };
+const KEY = { draft: 'sheteh.field.draft', channel: 'sheteh.field.channel', speeds: 'sheteh.field.speeds', inbox: 'sheteh.field.inbox' };
 const INBOX_MAX = 30;
+const CHANNELS = 10; // the radio's presets
 const WHEN = {
   robust: 'קשר חלש או רועש',
   normal: 'מומלץ ברוב המקרים',
@@ -84,34 +85,27 @@ export function initField({ play, stopPlayback, ac, monitor, receiver, settings,
   // -------------------------------------------------------------------------
   // Send
   // -------------------------------------------------------------------------
-  let profileId = PROFILE_LIST.some((p) => p.id === load(KEY.profile, 'normal')) ? load(KEY.profile, 'normal') : 'normal';
-  const tones = load(KEY.tones, {}); // chosen number of FSK frequencies per speed: { normal: 16 }
-  // Turbo: the level that works is remembered per radio channel (noise and interference differ
-  // between channels). Kept on this device only, never sent: { 3: { level: 1, lowered: true } }
-  let channel = Math.min(10, Math.max(1, Math.round(+load(KEY.channel, 1)) || 1));
-  const turboBy = load(KEY.turbo, {});
-  const chosen = (id) => withTones(id, id === 'turbo' ? turboBy[channel]?.level : tones[id]);
-  $('fChannel').innerHTML = Array.from({ length: 10 }, (_, i) => `<option value="${i + 1}">${i + 1}</option>`).join('');
+  // The speed that works is remembered per radio channel, because noise and interference differ
+  // from channel to channel. Kept on this device, never sent: { 3: { step: 7, lowered: false } }
+  let channel = Math.min(CHANNELS, Math.max(1, Math.round(+load(KEY.channel, 1)) || 1));
+  const speeds = load(KEY.speeds, {});
+  const chosen = () => speed(speeds[channel]?.step ?? DEFAULT.step);
+  function choose(step, lowered = false) {
+    speeds[channel] = { step, lowered };
+    store(KEY.speeds, speeds);
+    renderSpeed();
+  }
+  $('fChannel').innerHTML = Array.from({ length: CHANNELS }, (_, i) => `<option>${i + 1}</option>`).join('');
   $('fChannel').value = channel;
   $('fChannel').onchange = (e) => {
     channel = +e.target.value;
     store(KEY.channel, channel);
-    renderProfiles();
+    renderSpeed();
   };
-  /** The receiver had to ask for more on this channel: next Turbo message there goes one level safer. */
-  function lowerTurbo(t) {
-    if (t.profile.base !== 'turbo' || t.lowered) return;
-    t.lowered = true;
-    const i = M_CHOICES.turbo.indexOf(levelOf(t.profile));
-    if (i > 0) turboBy[t.channel] = { level: M_CHOICES.turbo[i - 1], lowered: true };
-    store(KEY.turbo, turboBy);
-    renderProfiles();
-  }
   let enc = null; // { bytes } or { error }
-  let tx = null; // the message being sent: { msgId, frames, profile, bytes, nextRow, playing }
+  let tx = null; // the message being sent: { msgId, bytes, profile, next, slowed, playing }
   let txTimer = 0;
   let encTimer = 0;
-  let moreN = 2;
 
   const editor = buildEditor($('fEditor'), () => {
     clearTimeout(encTimer);
@@ -131,73 +125,36 @@ export function initField({ play, stopPlayback, ac, monitor, receiver, settings,
     const bad = editor.badRows();
     $('fWarn').hidden = !bad.length;
     $('fWarn').textContent = bad.length ? `⚠ מספר אישי חייב להיות 7 ספרות (שורה ${bad.join(', ')}). אחרת הוא יגיע שגוי.` : '';
-    renderProfiles();
+    renderSpeed();
     renderSend();
   }
 
-  /** Air time for this message with this profile, the same way the modulator lays it out. */
-  function airSec(p, bytes) {
-    const k = Math.max(1, Math.ceil(bytes.length / p.payload));
-    const n = k + repairCount(k, settings().repair);
-    return settings().warmupMs / 1000 + n * p.frameSec + 0.1;
-  }
+  const airSec = (p, bytes) => settings().warmupMs / 1000 + sizeOf(bytes, p, settings().repair).frames * p.frameSec + 0.1;
 
-  function renderProfiles() {
-    $('fProfiles').innerHTML = PROFILE_LIST.map(({ id }) => {
-      const p = chosen(id);
-      const big = enc?.bytes && enc.bytes.length > p.maxBytes;
-      const t = enc?.bytes ? (big ? 'גדול מדי' : 'כ-' + fmtSec(airSec(p, enc.bytes))) : '';
-      return `<button class="fprof ${id === profileId ? 'active' : ''}" data-id="${id}" ${big ? 'disabled' : ''} aria-pressed="${id === profileId}">
-        <b>${PROFILES[id].name}</b><span>${WHEN[id] ?? ''}</span><em>${t}</em></button>`;
+  function renderSpeed() {
+    const now = chosen();
+    $('fModes').innerHTML = MODES.map((m) => {
+      const active = m === modeOf(now.step);
+      const p = active ? now : speed(m.start);
+      const big = enc?.bytes?.length > p.maxBytes;
+      const time = !enc?.bytes ? '' : big ? 'גדול מדי' : 'כ-' + fmtSec(airSec(p, enc.bytes));
+      return `<button class="fmode ${active ? 'active' : ''}" data-step="${p.step}" ${big ? 'disabled' : ''} aria-pressed="${active}">
+        <b>${m.name}</b><span>${WHEN[m.id]}</span><em>${time}</em></button>`;
     }).join('');
-    renderTones();
+    $('fSpeed').max = SPEEDS.length;
+    $('fSpeed').value = now.step;
+    $('fSpeed').setAttribute('aria-valuetext', now.name);
+    $('fSpeedN').textContent = now.step;
+    $('fSpeedHint').innerHTML = `<b>${Math.round(now.netBps).toLocaleString('he-IL')} ביט בשנייה.</b> `
+      + (speeds[channel]?.lowered ? `הורד בשלב אחד, כי המקבל ביקש עוד בערוץ ${channel}. אפשר להעלות חזרה.`
+        : now === DEFAULT ? 'מומלץ להתחלה. אחרי ההודעה הראשונה, הטלפון המקבל יגיד לאיזו מהירות לעבור.'
+          : now.note);
   }
-  $('fProfiles').onclick = (e) => {
-    const b = e.target.closest('.fprof');
-    if (!b || b.disabled) return;
-    profileId = b.dataset.id;
-    store(KEY.profile, profileId);
-    renderProfiles();
+  $('fModes').onclick = (e) => {
+    const b = e.target.closest('.fmode');
+    if (b && !b.disabled && !b.classList.contains('active')) choose(+b.dataset.step);
   };
-
-  /** Slider: how many frequencies each FSK tone is chosen from, for the selected speed. */
-  function renderTones() {
-    const list = M_CHOICES[profileId];
-    const el = $('fTones');
-    const turbo = profileId === 'turbo';
-    $('fChannelBox').hidden = !turbo;
-    $('fTonesName').textContent = turbo ? 'עוצמת טורבו:' : 'מספר התדרים (FSK):';
-    const p = chosen(profileId);
-    const def = levelOf(PROFILES[profileId]);
-    const v = levelOf(p);
-    el.max = list.length - 1;
-    el.value = list.indexOf(v);
-    const word = turbo ? { 1: 'עמיד', 2: 'רגיל', 4: 'מוגבר' }[v] : v;
-    el.setAttribute('aria-valuetext', turbo ? word : `${v} תדרים`);
-    $('fTonesN').textContent = word;
-    if (turbo) {
-      $('fTonesHint').textContent = turboBy[channel]?.lowered ? `הורד אוטומטית: המקבל ביקש עוד מסגרות בערוץ ${channel}. אפשר להעלות חזרה.`
-        : v === def ? `✔ מומלץ להתחלה. הבחירה נשמרת לערוץ ${channel}.`
-          : v > def ? `המהיר ביותר, רק לקשר נקי מאוד. נשמר לערוץ ${channel}.`
-            : `איטי יותר, אבל עמיד יותר לרעש. נשמר לערוץ ${channel}.`;
-      return;
-    }
-    $('fTonesHint').textContent = v === def ? '✔ מומלץ למהירות הזאת'
-      : v > def ? 'מהיר יותר, אבל רגיש יותר להדים. אם ההודעה לא עוברת, החזירו.'
-        : 'איטי יותר, אבל עמיד יותר להדים.';
-  }
-  $('fTones').oninput = (e) => {
-    const list = M_CHOICES[profileId];
-    const v = list[+e.target.value];
-    if (profileId === 'turbo') {
-      turboBy[channel] = { level: v };
-      store(KEY.turbo, turboBy);
-    } else {
-      tones[profileId] = v;
-      store(KEY.tones, tones);
-    }
-    renderProfiles();
-  };
+  $('fSpeed').oninput = (e) => choose(+e.target.value);
 
   function setTxStatus(kind, html) {
     const el = $('fTxStatus');
@@ -212,12 +169,11 @@ export function initField({ play, stopPlayback, ac, monitor, receiver, settings,
     $('fTxBar').hidden = !playing;
     $('fMore').hidden = !tx || playing;
     if (tx) $('fCode').textContent = msgCode(tx.msgId);
-    $('fMoreN').textContent = moreN;
     if (!playing && !tx) setTxStatus('idle', enc?.error ?? '');
   }
 
-  function transmit(list) {
-    const { samples } = modulate(tx.profile, list, { warmupMs: settings().warmupMs });
+  function transmit(frames) {
+    const { samples } = modulate(tx.profile, frames, { warmupMs: settings().warmupMs });
     const dur = samples.length / SR;
     tx.playing = true;
     awake('tx', true);
@@ -243,6 +199,13 @@ export function initField({ play, stopPlayback, ac, monitor, receiver, settings,
     renderSend();
   }
 
+  const newId = () => (Math.random() * 0xffff) | 0;
+  function start(bytes, profile, msgId) {
+    const frames = toFrames(bytes, msgId, profile, settings().repair);
+    tx = { msgId, bytes, profile, next: frames.length * profile.blocks, slowed: false };
+    transmit(frames);
+  }
+
   $('fSend').onclick = async () => {
     if (tx?.playing) return;
     // Start the audio inside the tap itself: iPhone allows sound only from a user action.
@@ -254,15 +217,12 @@ export function initField({ play, stopPlayback, ac, monitor, receiver, settings,
       setTxStatus('bad', enc?.error || 'אין מה לשלוח');
       return;
     }
-    const profile = chosen(profileId);
+    const profile = chosen();
     if (enc.bytes.length > profile.maxBytes) {
-      setTxStatus('bad', `ההודעה גדולה מדי ל${profile.name}. בחרו מהירות אחרת או קצרו אותה.`);
+      setTxStatus('bad', 'ההודעה גדולה מדי למהירות הזאת. בחרו מהירות גבוהה יותר או קצרו אותה.');
       return;
     }
-    const msgId = (Math.random() * 0xffff) | 0;
-    const frames = toFrames(enc.bytes, msgId, profile, settings().repair);
-    tx = { msgId, frames, profile, bytes: enc.bytes, nextRow: frames.length, playing: false, channel };
-    transmit(frames);
+    start(enc.bytes, profile, newId());
   };
   $('fStop').onclick = () => {
     stopPlayback();
@@ -274,25 +234,28 @@ export function initField({ play, stopPlayback, ac, monitor, receiver, settings,
   };
   $('fMore').addEventListener('click', (e) => {
     const d = e.target.closest('[data-d]');
-    if (d) {
-      moreN = Math.max(1, Math.min(50, moreN + +d.dataset.d));
-      renderSend();
-    }
+    if (d) $('fMoreN').value = Math.max(1, (parseInt($('fMoreN').value, 10) || 0) + +d.dataset.d);
   });
   $('fMoreBtn').onclick = () => {
-    if (!tx || tx.playing) return;
+    const n = parseInt($('fMoreN').value, 10);
+    if (!tx || tx.playing || !(n > 0)) return;
     if (!monitor.running) audioSession('playback');
     ac().resume();
-    const list = moreFrames(tx.bytes, tx.msgId, tx.profile, tx.nextRow, moreN, tx.frames);
-    tx.nextRow += list.length;
-    lowerTurbo(tx);
-    transmit(list);
+    // Parts were lost, so this speed is too much for the channel: one step down, once per message.
+    if (!tx.slowed && chosen() === tx.profile && tx.profile.step > 1) choose(tx.profile.step - 1, true);
+    tx.slowed = true;
+    // Parts of one message must all be of one size, which FSK and OFDM do not share.
+    if (chosen().block === tx.profile.block) tx.profile = chosen();
+    const frames = moreFrames(tx.bytes, tx.msgId, tx.profile, tx.next, n);
+    tx.next += frames.length * tx.profile.blocks;
+    transmit(frames);
   };
   $('fAgain').onclick = () => {
     if (!tx || tx.playing) return;
     if (!monitor.running) audioSession('playback');
     ac().resume();
-    transmit(tx.frames);
+    const profile = tx.bytes.length > chosen().maxBytes ? tx.profile : chosen();
+    start(tx.bytes, profile, profile.block === tx.profile.block ? tx.msgId : newId());
   };
 
   // -------------------------------------------------------------------------
@@ -368,7 +331,7 @@ export function initField({ play, stopPlayback, ac, monitor, receiver, settings,
       $('fRxBar').hidden = false;
       $('fRxBar').firstElementChild.style.width = `${Math.min(100, (100 * st.received) / st.count)}%`;
       if (st.idleSec > 2.5 && !st.hearing) {
-        setRxStatus('part', `⚠ השידור נגמר, ו${st.need === 1 ? 'חסרה עוד מסגרת אחת' : `חסרות עוד ${st.need} מסגרות`}`);
+        setRxStatus('part', `⚠ השידור נגמר, ו${st.need === 1 ? 'חסר עוד חלק אחד' : `חסרים עוד ${st.need} חלקים`}`);
         $('fAsk').hidden = false;
         $('fAsk').innerHTML = `אמרו לשולח בקשר: <b>"קוד ${msgCode(st.msgId)}, תשלח עוד ${st.ask}"</b>`;
       } else {
@@ -378,11 +341,12 @@ export function initField({ play, stopPlayback, ac, monitor, receiver, settings,
       setRxStatus(lastMsg.ok ? 'ok' : 'bad', lastMsg.ok ? `✔ התקבלה הודעה <span class="code">${lastMsg.code}</span>` : '✖ הודעה הגיעה פגומה. בקשו לשלוח שוב.');
     } else if (st.hearing) {
       setRxStatus('busy', '👂 שומע שידור…');
+    } else if (st.link?.lost === 1) {
+      setRxStatus('part', `⚠ נשמע שידור במהירות ${st.link.step}, אבל אי אפשר היה לפענח אותו`);
     } else {
       setRxStatus('idle', '🎙 מאזין. ממתין לשידור…');
     }
-    const current = st.profile?.base ?? PROFILES[inbox[0]?.profile]?.base;
-    showRec($('fRec'), st.link?.rec, { current: st.link?.rec && current, receiver: true });
+    showRec($('fRec'), st.link, { receiver: true });
   }
 
   function renderLevel() {
@@ -430,7 +394,7 @@ export function initField({ play, stopPlayback, ac, monitor, receiver, settings,
     onRxStatus(receiver.status());
   }
 
-  renderProfiles();
+  renderSpeed();
   renderInbox();
   onRxStatus(receiver.status());
   encode();

@@ -1,10 +1,10 @@
 // Lab app: message -> modem -> simulated 624 channel -> receiver, with all the views.
-import { SR, PROFILES, PROFILE_LIST } from '../modem/profiles.js';
+import { SR, SPEEDS, PROFILES, DEFAULT, speed, modeOf } from '../modem/profiles.js';
 import { modulate } from '../modem/modulator.js';
 import { demodulate, SYNC_THRESHOLD } from '../modem/demodulator.js';
-import { encodeMessage, decodeMessage, toFrames, moreFrames, Assembler, repairCount } from '../modem/message.js';
+import { encodeMessage, decodeMessage, toFrames, moreFrames, sizeOf, Assembler } from '../modem/message.js';
 import { simulate, rangeToCnr, audioSnr, FM_THRESHOLD_DB, SQUELCH_DB } from '../channel/channel.js';
-import { encodeWav, toRate } from '../dsp/audio-utils.js';
+import { encodeWav, toRate, upsample } from '../dsp/audio-utils.js';
 import {
   Timeline, drawWave, drawSpectrogram, drawTrace, drawSpectrum, drawInspector, drawSweep, COLORS, fitCanvas,
 } from './plots.js';
@@ -12,17 +12,17 @@ import { buildControls, PRESETS, ALL_ITEMS } from './controls.js';
 import { buildEditor, renderContent } from './editor.js';
 import { BACKGROUNDS } from '../channel/noise.js';
 import { LiveMonitor } from './live.js';
-import { warmupSnr, recommend, fadeStats } from '../modem/linkquality.js';
+import { recordingSnr, recommend } from '../modem/linkquality.js';
 import { initField } from './field.js';
 
 
 const $ = (id) => document.getElementById(id);
-const PROFILE_COLORS = { robust: '#3ddc97', normal: '#6e8bff', fast: '#f8a531', turbo: '#c3a6ff' };
+const colorOf = (p) => `hsl(${130 + p.step * 21} 75% 65%)`; // green to pink, slow to fast
 
 const state = {
   params: { ...PRESETS[1].params },
   preset: 'field',
-  profile: PROFILES.normal, // default: Normal measured best over the air (README)
+  profile: DEFAULT,
   warmupMs: 400,
   repair: 0.25, // repair frames as a share of data frames (0 = off). 25%: see README findings
   content: null,
@@ -47,7 +47,7 @@ async function encodeContent() {
   try {
     state.enc = await encodeMessage(state.content);
     const max = state.profile.maxBytes;
-    state.encError = state.enc.bytes.length > max ? `גדול מדי לפרופיל ${state.profile.name}: ${state.enc.bytes.length} B (מקסימום ${max} B)` : null;
+    state.encError = state.enc.bytes.length > max ? `גדול מדי ל${state.profile.name}: ${state.enc.bytes.length} B (מקסימום ${max} B)` : null;
   } catch (e) {
     state.enc = null;
     state.encError = e.message;
@@ -68,18 +68,17 @@ function renderEncStats() {
     return;
   }
   const n = state.enc.bytes.length;
-  const kOf = (p) => Math.ceil(n / p.payload);
-  const framesOf = (p) => kOf(p) + repairCount(kOf(p), state.repair);
   const csv = csvSize(state.content);
-  const air = PROFILE_LIST.map((p) => {
-    const t = state.warmupMs / 1000 + framesOf(p) * p.frameSec;
-    return `<div style="${p.id === state.profile.id ? 'outline:1px solid var(--accent)' : ''}"><span class="mini">${p.name}</span><b>${t.toFixed(1)} שנ׳</b><span class="mini">${kOf(p)}${state.repair ? `+${repairCount(kOf(p), state.repair)}` : ''} × ${p.payload} B</span></div>`;
+  const air = SPEEDS.map((p) => {
+    const { data, frames } = sizeOf(state.enc.bytes, p, state.repair);
+    const t = state.warmupMs / 1000 + frames * p.frameSec;
+    return `<div style="${p === state.profile ? 'outline:1px solid var(--accent)' : ''}"><span class="mini">${p.name}</span><b>${t.toFixed(1)} שנ׳</b><span class="mini">${data}${state.repair ? `+${frames - data}` : ''} × ${p.blocks * p.block} B</span></div>`;
   }).join('');
   el.innerHTML = `
     ${csv ? `<div class="row"><span>אותו מידע כקובץ אקסל/CSV</span><b>${csv} B</b></div>` : ''}
     <div class="row"><span>קידוד חסכוני${state.enc.compressed ? ' + דחיסה' : ''}</span><b>${n} B</b></div>
     ${state.encError ? `<div class="warn">${state.encError}</div>` : ''}
-    <div class="mini" style="margin-top:4px">זמן שידור לפי פרופיל (מסגרות × גודל):</div>
+    <div class="mini" style="margin-top:4px">זמן שידור בכל מהירות (מסגרות × גודל):</div>
     <div class="air">${air}</div>`;
 }
 
@@ -89,7 +88,7 @@ function renderEncStats() {
 function matchTruth(demod, layout, sim, profile) {
   // Pair each received frame with the transmitted frame at the same position.
   const tol = profile.frameLen / 2;
-  const txPos = layout.frames.map((f) => (sim.pre + f.chirpStart) * sim.ratio);
+  const txPos = layout.frames.map((f) => (sim.pre + f.start) * sim.ratio);
   for (const f of demod.frames) {
     let best = -1, bd = Infinity;
     txPos.forEach((p, i) => {
@@ -103,7 +102,7 @@ function matchTruth(demod, layout, sim, profile) {
   }
   let symErr = 0, symTot = 0, bitErr = 0;
   for (const f of demod.frames) {
-    if (f.truth < 0) continue;
+    if (f.truth < 0 || f.profile !== profile) continue;
     const t = layout.frames[f.truth].symbols;
     for (let s = 0; s < t.length; s++) {
       symTot++;
@@ -135,13 +134,12 @@ async function transmitNew() {
   state.txRepair = state.repair;
   state.frames = toFrames(state.enc.bytes, state.msgId, state.profile, state.repair);
   state.txBytes = state.enc.bytes;
-  state.nextRow = state.frames.length; // next new repair frame ("send N more")
-  state.k = state.frames[0][3];
+  state.next = state.frames.length * state.profile.blocks; // number of the next new block ("send N more")
   state.asm = new Assembler();
   state.rounds = [];
   state.decoded = null;
   if (state.mode === 'real') {
-    state.real = { msgId: state.msgId, frames: state.frames, profile: state.profile, rounds: [], bytes: state.enc.bytes, nextRow: state.frames.length };
+    state.real = { msgId: state.msgId, frames: state.frames, profile: state.profile, rounds: [], bytes: state.enc.bytes, next: state.next };
     realSend(state.frames, 'הודעה חדשה');
     return;
   }
@@ -192,13 +190,13 @@ function renderReal() {
     $('realMetrics').innerHTML = '';
     return;
   }
-  const k = r.frames[0][3];
+  const { data } = sizeOf(r.bytes, r.profile);
   const air = r.rounds.reduce((a, x) => a + x.sec, 0);
   $('realMetrics').innerHTML = [
     metric('קוד הודעה', `<span class="code">${msgCode(r.msgId)}</span>`, '', '', 'המקבל מציג את אותו קוד, כך שיודעים שזו אותה הודעה.'),
-    metric('מסגרות', `${k} + ${r.frames.length - k}`, '', 'נתונים + רזרביות'),
+    metric('מסגרות', `${data} + ${r.frames.length - data}`, '', 'נתונים + רזרביות'),
     metric('זמן שידור', air.toFixed(1), '', 'שנ׳', 'כולל שליחות חוזרות'),
-    metric('פרופיל', r.profile.name, '', `${r.rounds.length} שידורים`),
+    metric('מהירות', r.profile.name, '', `${r.rounds.length} שידורים`),
   ].join('');
 }
 $('realResendBtn').onclick = () => {
@@ -206,7 +204,7 @@ $('realResendBtn').onclick = () => {
   if (!r) return;
   const n = parseInt($('realResendList').value, 10);
   if (!(n > 0 && n < 256)) {
-    setRealStatus('bad', 'הקלידו כמה מסגרות המקבל ביקש, למשל 2');
+    setRealStatus('bad', 'הקלידו כמה חלקים המקבל ביקש, למשל 2');
     return;
   }
   realMore(n);
@@ -214,9 +212,9 @@ $('realResendBtn').onclick = () => {
 $('realResendAll').onclick = () => state.real && realSend(state.real.frames, 'שליחה חוזרת של הכול');
 function realMore(n) {
   const r = state.real;
-  const list = moreFrames(r.bytes, r.msgId, r.profile, r.nextRow, n, r.frames);
-  r.nextRow += list.length;
-  realSend(list, `עוד ${n} מסגרות`);
+  const list = moreFrames(r.bytes, r.msgId, r.profile, r.next, n);
+  r.next += list.length * r.profile.blocks;
+  realSend(list, `עוד ${n} חלקים`);
 }
 $('realStop').onclick = () => {
   stopPlayback();
@@ -244,13 +242,9 @@ async function resendMissing() {
   if (!state.asm || state.busy) return;
   const n = state.asm.askFor(state.txRepair);
   if (n === 0) return;
-  let list;
-  if (n === null) list = state.frames.slice(0, state.k + repairCount(state.k, state.txRepair));
-  else {
-    list = moreFrames(state.txBytes, state.msgId, state.txProfile, state.nextRow, n, state.frames);
-    state.nextRow += list.length;
-    state.frames.push(...list);
-  }
+  if (n === null) return sendRound(state.frames); // nothing arrived: send it all again
+  const list = moreFrames(state.txBytes, state.msgId, state.txProfile, state.next, n);
+  state.next += list.length * state.txProfile.blocks;
   await sendRound(list);
 }
 
@@ -320,13 +314,13 @@ function renderResult() {
     const asm = run.asm;
     const o = { sendPage: false };
     if (asm.complete) setStatus('ok', '✔ ההודעה התקבלה מהקלטה אמיתית', o);
-    else if (ok) setStatus('part', `חלקי: חסרות עוד ${asm.need} מסגרות מתוך ${asm.count}`, o);
+    else if (ok) setStatus('part', `חלקי: חסרים עוד ${asm.need} חלקים מתוך ${asm.count}`, o);
     else setStatus('bad', demod.peaks.length ? '✖ נמצאה התחלת מסגרת, אבל אף מסגרת לא עברה בדיקה' : '✖ לא נמצא אות', o);
     $('metrics').innerHTML = [
       metric('מסגרות תקינות', `${ok}/${demod.frames.length}`),
       metric('התחלות מסגרת שזוהו', demod.peaks.length),
       metric('משך', (run.rx.length / SR).toFixed(1), '', 'שנ׳'),
-      metric('פרופיל', run.profile.name),
+      metric('מהירות', (demod.frames.find((f) => f.ok)?.profile ?? run.profile).name),
     ].join('');
     $('rounds').innerHTML = '';
     $('resend').disabled = true;
@@ -334,13 +328,13 @@ function renderResult() {
   }
   const asm = state.asm;
   if (!state.rounds.length) return;
+  const { data } = sizeOf(state.txBytes, state.txProfile);
   const total = state.frames.length;
-  const k = state.k;
   const lastRound = state.rounds[state.rounds.length - 1];
   const rounds = state.rounds.length > 1 ? ` אחרי ${state.rounds.length} סבבים` : '';
-  const rebuilt = asm.rebuilt ? ` (${asm.rebuilt === 1 ? 'מסגרת אחת שאבדה שוחזרה' : `${asm.rebuilt} מסגרות שאבדו שוחזרו`} מהרזרביות)` : '';
+  const rebuilt = asm.rebuilt ? ` (${asm.rebuilt === 1 ? 'חלק אחד שאבד שוחזר' : `${asm.rebuilt} חלקים שאבדו שוחזרו`} מהרזרביות)` : '';
   if (asm.complete && state.decoded) setStatus('ok', `✔ ההודעה התקבלה${rounds}${rebuilt}`);
-  else if (asm.received) setStatus('part', `חסרות עוד ${asm.need} מסגרות מתוך ${k}: צריך שליחה חוזרת`);
+  else if (asm.received) setStatus('part', `חסרים עוד ${asm.need} חלקים מתוך ${asm.count}: צריך שליחה חוזרת`);
   else setStatus('bad', `✖ לא התקבל כלום (0 מתוך ${total} מסגרות)`);
 
   const air = state.rounds.reduce((a, r) => a + r.air, 0);
@@ -352,12 +346,12 @@ function renderResult() {
   $('metrics').innerHTML = [
     metric('מסגרות בסבב הזה', `${okFrames}/${lastRound.sent}`, okFrames === lastRound.sent ? 'good' : okFrames ? 'warn' : 'bad'),
     metric('זמן שידור (סה"כ)', air.toFixed(1), '', 'שנ׳'),
-    metric('נתונים + רזרביות', state.txRepair ? `${k} + ${total - k}` : `${k} + 0`, '', state.txRepair ? `${Math.round(state.txRepair * 100)}%` : 'כבוי'),
+    metric('נתונים + רזרביות', `${data} + ${total - data}`, '', state.txRepair ? `${Math.round(state.txRepair * 100)}%` : 'כבוי'),
     metric('שוחזרו מרזרביות', asm.rebuilt, asm.rebuilt ? 'good' : ''),
     metric('מהירות בפועל', asm.complete ? Math.round(deliveredBits / air) : '–', '', 'bit/s'),
     metric('עוצמת אות (CNR)', s.cnrMean.toFixed(1), s.cnrMean < FM_THRESHOLD_DB ? 'bad' : s.cnrMean < FM_THRESHOLD_DB + 6 ? 'warn' : 'good', 'dB'),
     metric('יחס אות לרעש בשמע', s.snrAudio.toFixed(1), '', 'dB'),
-    metric('צלילים שגויים לפני תיקון', (ser * 100).toFixed(2) + '%', ser > 0.1 ? 'bad' : ser > 0.01 ? 'warn' : 'good'),
+    metric('ערכים שגויים לפני תיקון', (ser * 100).toFixed(2) + '%', ser > 0.1 ? 'bad' : ser > 0.01 ? 'warn' : 'good'),
     metric('ביטים שתוקנו', bitErr),
     metric('קליקים ב-FM', s.clicks, s.clicks > 20 ? 'warn' : ''),
     metric('נפילות אות', s.dropouts.length, s.dropouts.length ? 'warn' : ''),
@@ -368,7 +362,7 @@ function renderResult() {
     .join('') + `<span class="r mini">חישוב ${run.ms.toFixed(0)} ms</span>`;
   const ask = asm.askFor(state.txRepair);
   $('resend').disabled = asm.complete;
-  $('resend').textContent = asm.complete ? '⟳ שלח עוד מסגרות' : ask === null ? `⟳ שלח שוב הכול (${total})` : `⟳ שלח עוד ${ask} מסגרות`;
+  $('resend').textContent = asm.complete ? '⟳ שלח עוד' : ask === null ? `⟳ שלח שוב הכול (${total})` : `⟳ שלח עוד ${ask} חלקים`;
 }
 
 function renderPipeline() {
@@ -413,9 +407,8 @@ function renderDecoded() {
 }
 
 function incompleteHtml(asm) {
-  const miss = asm.missing;
-  return `<div class="missing">ההודעה לא שלמה. ${miss ? `צריך עוד <b>${asm.need}</b> מסגרות (כל מסגרת חדשה עוזרת, לא משנה אילו אבדו).` : 'עוד לא פוענחה אף מסגרת.'}</div>
-    <div class="hint" style="margin-top:6px">לכל מסגרת יש חותמת בדיקה משלה, כך שהודעה חלקית לעולם לא מוצגת כאילו היא שלמה. לחצו "שלח עוד מסגרות", כמו שהמקבל אומר בקשר "תשלח עוד 2".</div>`;
+  return `<div class="missing">ההודעה לא שלמה. ${asm.need ? `צריך עוד <b>${asm.need}</b> חלקים (כל חלק חדש עוזר, לא משנה אילו אבדו).` : 'עוד לא פוענחה אף מסגרת.'}</div>
+    <div class="hint" style="margin-top:6px">לכל מסגרת יש חותמת בדיקה משלה, כך שהודעה חלקית לעולם לא מוצגת כאילו היא שלמה. לחצו "שלח עוד", כמו שהמקבל אומר בקשר "תשלח עוד 2".</div>`;
 }
 
 // ---------------------------------------------------------------------------
@@ -439,40 +432,34 @@ function renderSend() {
     metric('אות הקשר', sigWord, sig < FM_THRESHOLD_DB ? 'bad' : sig < FM_THRESHOLD_DB + 6 ? 'warn' : 'good', `${sig.toFixed(0)} dB`,
       'יחס אות לרעש במקלט (CNR). מתחת ל-10 dB בערך מתחילים קליקים; מתחת ל-4 dB ההשתקה סוגרת.'),
   ].join('');
-  // Link quality and the profile to use next (same logic as the real receiver).
-  const pk = run.demod.peaks?.[0];
-  const wu = pk != null ? warmupSnr(run.rx, pk, run.profile.tones[run.profile.tones.length >> 1]) : null;
-  const fade = fadeStats(run.demod.frames.filter((f) => f.ok).sort((a, b) => a.pos - b.pos));
-  const rec = recommend({ snr: wu?.snr ?? null, current: run.profile.id, lost: last.sent ? 1 - last.ok / last.sent : 0, fade });
-  showRec($('sendRec'), rec, { current: run.profile.id });
+  // Link quality and the speed to use next (same logic as the real receiver).
+  const link = { snr: recordingSnr(run.rx, run.demod, run.profile), step: run.profile.step, lost: 1 - last.ok / last.sent };
+  showRec($('sendRec'), { ...link, rec: recommend(link) });
   const ask = asm.askFor(state.txRepair);
   $('sendResend').disabled = asm.complete;
-  $('sendResend').textContent = asm.complete ? '⟳ שלח עוד מסגרות' : ask === null ? '⟳ שלח שוב הכול' : `⟳ שלח עוד ${ask} מסגרות`;
+  $('sendResend').textContent = asm.complete ? '⟳ שלח עוד' : ask === null ? '⟳ שלח שוב הכול' : `⟳ שלח עוד ${ask} חלקים`;
   drawSendStrip();
 }
 
 /**
- * Recommendation box: which profile to use for the next message and why.
- * On the receiver it also gives the sentence to say over the radio; on the Send page a button.
+ * Recommendation box: which speed to use for the next message, and why.
+ * On the receiver it also gives the sentence to say over the radio; on the Send page, a button.
+ * link: { step (the speed that was heard), lost, rec (linkquality.js) }
  */
-function showRec(el, rec, { current, receiver = false } = {}) {
-  el.hidden = !rec;
-  if (!rec) return;
-  const p = PROFILES[rec.id];
-  const cur = PROFILES[current];
-  let head;
-  let why = rec.reason;
-  if (rec.change && cur) {
-    const r = p.netBps / cur.netBps;
-    head = `💡 להודעה הבאה: <b>${p.name}</b>`;
-    why += r > 1 ? ` · פי ${r.toFixed(r < 2 ? 1 : 0)} מהיר מ${cur.name}` : ` · איטי מ${cur.name}, אבל עמיד יותר`;
-  } else {
-    head = `✔ <b>${p.name}</b> מתאים לקשר הזה`;
-  }
-  let html = `<div class="rec-head">${head}</div><div class="rec-why">${why}</div>`;
-  if (rec.weak) html += '<div class="rec-warn">⚠ הקשר על הקצה, גם לחסין. עוזר: להתקרב, להגביה את האנטנה, לצאת ממבנה, לכבות השתקה (squelch).</div>';
-  if (receiver && rec.change) html += `<div class="rec-say">אמרו לשולח בקשר: <b>"תעבור ל${p.name}"</b></div>`;
-  if (!receiver && rec.change) html += `<button class="small accent" data-use-profile="${p.id}">עבור ל${p.name}</button>`;
+function showRec(el, link, { receiver = false } = {}) {
+  el.hidden = !link;
+  if (!link) return;
+  const { rec, lost } = link;
+  const p = speed(rec.step);
+  const name = `מהירות ${p.step} (${modeOf(p.step).name})`;
+  const ratio = p.netBps / speed(link.step).netBps;
+  const head = rec.change ? `💡 להודעה הבאה: <b>${name}</b>` : `✔ <b>${name}</b> מתאימה לקשר הזה`;
+  const why = rec.change ? ` · ${ratio > 1 ? `פי ${ratio.toFixed(ratio < 3 ? 1 : 0)} מהר יותר` : 'איטי יותר, אבל עמיד יותר'}` : '';
+  let html = `<div class="rec-head">${head}</div><div class="rec-why">${rec.reason}${why}</div>`;
+  if (rec.weak) html += '<div class="rec-warn">⚠ הקשר על הקצה, גם למהירות 1. עוזר: להתקרב, להגביה את האנטנה, לצאת ממבנה, לכבות השתקה (squelch).</div>';
+  const say = [rec.change && `תעבור למהירות ${p.step}`, lost === 1 && 'תשלח שוב'].filter(Boolean).join(' ו');
+  if (receiver && say) html += `<div class="rec-say">אמרו לשולח בקשר: <b>"${say}"</b></div>`;
+  if (!receiver && rec.change) html += `<button class="small accent" data-use-profile="${p.id}">עבור למהירות ${p.step}</button>`;
   el.className = 'rec' + (rec.weak ? ' weak' : rec.change ? ' change' : '');
   el.innerHTML = html;
 }
@@ -520,7 +507,7 @@ function frameAt(t) {
   const run = state.run;
   if (!run) return null;
   const pos = t * SR;
-  return run.demod.frames.find((f) => pos >= f.pos && pos < f.pos + run.profile.frameLen) ?? null;
+  return run.demod.frames.find((f) => pos >= f.pos && pos < f.pos + f.profile.frameLen) ?? null;
 }
 
 /** Sent frames (top row) and received frames (bottom row) for a run. */
@@ -531,7 +518,7 @@ function drawFrames(ctx, w, h, v, run) {
     ctx.font = '10px ui-monospace, monospace';
     if (run.layout) {
       run.layout.frames.forEach((f, i) => {
-        const a = v.x((run.sim.pre + f.chirpStart) / SR);
+        const a = v.x((run.sim.pre + f.start) / SR);
         const c = v.x((run.sim.pre + f.dataStart) / SR);
         const b = v.x((run.sim.pre + f.end) / SR);
         const repair = f.idx >= f.bytes[3];
@@ -691,7 +678,7 @@ timeline.onCursor = (t, track) => {
     const f = frameAt(t);
     const parts = [`זמן ${t.toFixed(3)} שנ׳`];
     if (hoverText) parts.push(hoverText);
-    if (f) parts.push(`מסגרת ${f.ok ? frameLabel(f.idx, f.count) : '(פגומה)'} · ${f.kind === 'sync' ? 'השריקה זוהתה' : 'מיקום משוער'} · תזמון ${f.timing.join('→')} דגימות`);
+    if (f) parts.push(`מסגרת ${f.ok ? frameLabel(f.idx, f.count) : '(פגומה)'} · ${f.kind === 'sync' ? 'ההתחלה זוהתה' : 'מיקום משוער'}${f.timing ? ` · תזמון ${f.timing.join('→')} דגימות` : ''}`);
     el.textContent = parts.join('   ·   ');
   });
   void track;
@@ -716,8 +703,9 @@ function setupTimelineData() {
 function renderInspector() {
   const run = state.run;
   const f = state.selected;
-  const truth = run?.layout && f && f.truth >= 0 ? run.layout.frames[f.truth].symbols : null;
-  const res = drawInspector($('inspector'), f, run?.profile ?? state.profile, truth);
+  const p = f?.profile ?? state.profile;
+  const truth = run?.layout && f?.truth >= 0 && p === run.profile ? run.layout.frames[f.truth].symbols : null;
+  const res = drawInspector($('inspector'), f, p, truth);
   const info = $('inspInfo');
   if (!f) {
     info.textContent = '';
@@ -725,8 +713,8 @@ function renderInspector() {
   }
   const errs = res?.errors;
   info.innerHTML = `${f.ok ? `<span style="color:var(--ok)">מסגרת ${frameLabel(f.idx, f.count)} ✔ תקינה</span>` : '<span style="color:var(--bad)">מסגרת פגומה</span>'}
-    · ${run.profile.nSym} ${run.profile.kind === 'ofdm' ? 'נקודות' : 'צלילים'}${errs != null ? ` · <b>${errs}</b> שגויים (${((errs / run.profile.nSym) * 100).toFixed(1)}%)` : ''}
-    · בהירות ${(f.quality * 100).toFixed(0)}%${f.snrDb != null ? ` · SNR ${f.snrDb.toFixed(1)} dB` : ''}`;
+    · ${p.nSym} ${p.kind === 'ofdm' ? 'נקודות' : 'צלילים'}${errs != null ? ` · <b>${errs}</b> שגויים (${((errs / p.nSym) * 100).toFixed(1)}%)` : ''}
+    · ${p.kind === 'ofdm' ? `${p.name} · יחס אות לרעש ${f.snr.toFixed(1)} dB` : `בהירות ${(f.quality * 100).toFixed(0)}%`}`;
 }
 
 function renderSpectrum() {
@@ -763,8 +751,9 @@ function play(data, { track = true, onEnd = null } = {}) {
   stopPlayback();
   const ctx = ac();
   ctx.resume();
-  const buf = ctx.createBuffer(1, data.length, SR);
-  buf.copyToChannel(data, 0);
+  const sound = upsample(data, SR, ctx.sampleRate);
+  const buf = ctx.createBuffer(1, sound.length, ctx.sampleRate);
+  buf.copyToChannel(sound, 0);
   const src = ctx.createBufferSource();
   src.buffer = buf;
   src.connect(ctx.destination);
@@ -848,7 +837,7 @@ const received = [];
 // block the page (a blocked page used to lose microphone audio = lost frames).
 const receiver = (() => {
   const w = new Worker(new URL('../modem/rx-worker.js', import.meta.url), { type: 'module' });
-  let last = { hearing: false, receiving: false, profile: null, received: 0, missing: [], plan: null, idleSec: 0 };
+  let last = { hearing: false, receiving: false, profile: null, received: 0, link: null, idleSec: 0 };
   const pending = new Map();
   let reqId = 0;
   w.onmessage = (e) => {
@@ -887,25 +876,28 @@ function renderRx(st = receiver.status()) {
   else if (st.receiving) {
     const stalled = st.idleSec > 2.5 && !st.hearing;
     kind = stalled ? 'part' : 'busy';
-    text = `📥 קולט הודעה <span class="code">${msgCode(st.msgId)}</span> (${st.profile.name}): ${st.received} מתוך ${st.count} מסגרות נדרשות`;
+    text = `📥 קולט הודעה <span class="code">${msgCode(st.msgId)}</span> (${st.profile.name}): ${st.received} מתוך ${st.count} חלקים נדרשים`;
     if (stalled) {
-      text = `⚠ השידור נגמר, וחסרות עוד ${st.need} מסגרות להודעה <span class="code">${msgCode(st.msgId)}</span>`;
+      text = `⚠ השידור נגמר, וחסרים עוד ${st.need} חלקים להודעה <span class="code">${msgCode(st.msgId)}</span>`;
       ask.hidden = false;
-      ask.innerHTML = `בקשו מהשולח בקשר: <b>"קוד ${msgCode(st.msgId)}, תשלח עוד ${st.ask}"</b> <span class="mini">(חסרות ${st.need}, ועוד רזרבה למקרה שגם מהן ילכו לאיבוד)</span>`;
+      ask.innerHTML = `בקשו מהשולח בקשר: <b>"קוד ${msgCode(st.msgId)}, תשלח עוד ${st.ask}"</b> <span class="mini">(חסרים ${st.need}, ועוד רזרבה למקרה שגם מהם ילכו לאיבוד)</span>`;
     }
   } else if (st.hearing) {
     kind = 'busy';
     text = '👂 שומע משהו שנראה כמו שידור… מחפש מסגרות';
+  } else if (st.link?.lost === 1) {
+    kind = 'part';
+    text = `⚠ נשמע שידור במהירות ${st.link.step}, אבל אי אפשר היה לפענח אותו`;
   } else {
     text = '🎙 מאזין. ממתין לשידור…';
   }
   el.className = 'status ' + kind;
   el.innerHTML = text;
-  showRec($('rxLink'), monitor.running ? st.link?.rec : null, { current: st.link?.rec && (st.profile?.base ?? received[0]?.profile.base), receiver: true });
+  showRec($('rxLink'), monitor.running ? st.link : null, { receiver: true });
   $('rxProgress').innerHTML = st.receiving ? [
-    metric('מסגרות', `${st.received}/${st.count}`, st.need ? 'warn' : 'good'),
+    metric('חלקים', `${st.received}/${st.count}`, st.need ? 'warn' : 'good'),
     metric('לבקש עוד', st.need ? st.ask : '–'),
-    metric('פרופיל שזוהה', st.profile.name),
+    metric('מהירות שזוהתה', st.profile.name),
   ].join('') : '';
 }
 
@@ -928,10 +920,10 @@ function renderRxList() {
         <span>קוד <span class="code">${msgCode(m.msgId)}</span></span>
         <span>${m.at.toLocaleTimeString('he-IL')}</span>
         <span>${m.profile.name}</span>
-        <span>${m.frames} מסגרות נתונים${m.rebuilt ? `, ${m.rebuilt} שוחזרו מרזרביות` : ''}</span>
+        <span>${m.blocks} חלקים${m.rebuilt ? `, ${m.rebuilt} שוחזרו מרזרביות` : ''}</span>
         <span>${m.airSec.toFixed(1)} שנ׳</span>
-        ${m.link?.snr != null ? `<span title="יחס אות לרעש של צליל הפתיחה (ברוחב 3 kHz)">אות <bdi dir="ltr">${Math.round(m.link.snr)} dB</bdi></span>` : ''}
-        ${m.link?.rec && m.link.rec.id !== m.profile.base ? `<span>הבא: <b style="color:var(--ok)">${PROFILES[m.link.rec.id].name}</b></span>` : ''}
+        ${m.link?.snr != null ? `<span title="יחס אות לרעש בתחום השידור">אות <bdi dir="ltr">${Math.round(m.link.snr)} dB</bdi></span>` : ''}
+        ${m.link?.rec.change ? `<span>הבא: <b style="color:var(--ok)">${PROFILES[m.link.rec.id].name}</b></span>` : ''}
         <a class="more" href="#channel" data-rx="${i}">פתח במעבדת התווך ←</a>
       </div>
       ${m.content ? renderContent(m.content) : `<div class="missing">${m.error}</div>`}
@@ -1003,7 +995,7 @@ $('liveFreeze').onclick = () => {
 $('liveRec').onclick = async () => {
   if (!monitor.recording) {
     monitor.startRecording();
-    $('liveInfo').textContent = `מקליט בפרופיל ${state.profile.name}… לחצו "עצור ופענח" כשהשידור נגמר.`;
+    $('liveInfo').textContent = `מקליט ב${state.profile.name}… לחצו "עצור ופענח" כשהשידור נגמר.`;
     return;
   }
   const { data, rate } = monitor.stopRecording();
@@ -1055,19 +1047,19 @@ async function runSweep() {
   const it = sweepItems.find((x) => x.key === $('sweepParam').value);
   const xs = sweepValues(it);
   const trials = Math.max(1, Math.min(20, parseInt($('sweepTrials').value, 10) || 3));
-  // Same amount of data for every profile (192 B), whatever its frame size.
+  // The same 192 B at every speed, whatever its frame size.
   const sample = state.enc.bytes.slice(0, 192);
   const me = { cancel: false };
   sweepRun = me;
   $('sweepRun').textContent = 'ביטול';
   sweepData = {
     xs, xLabel: `${it.label} (${it.unit})`,
-    series: PROFILE_LIST.map((p) => ({ id: p.id, color: PROFILE_COLORS[p.id], ys: xs.map(() => null) })),
+    series: SPEEDS.map((p) => ({ id: p.id, color: colorOf(p), ys: xs.map(() => null) })),
     marks: it.key === 'rangeKm' ? [{ x: state.params.amplifier ? 20 : 8, label: 'טווח רשמי' }] : [{ x: state.params[it.key], label: 'עכשיו' }],
   };
-  const totalSteps = PROFILE_LIST.length * xs.length * trials;
+  const totalSteps = SPEEDS.length * xs.length * trials;
   let step = 0;
-  for (const [pi, p] of PROFILE_LIST.entries()) {
+  for (const [pi, p] of SPEEDS.entries()) {
     const frames = toFrames(sample, 0x4242, p, state.repair);
     const { samples } = modulate(p, frames, { warmupMs: state.warmupMs });
     for (const [xi, x] of xs.entries()) {
@@ -1097,7 +1089,7 @@ async function runSweep() {
   renderSweepLegend();
 }
 function renderSweepLegend() {
-  $('sweepProg').innerHTML += ' · ' + PROFILE_LIST.map((p) => `<span style="color:${PROFILE_COLORS[p.id]}">● ${p.name}</span>`).join(' ');
+  $('sweepProg').innerHTML += ' · ' + SPEEDS.map((p) => `<span style="color:${colorOf(p)}">● ${p.name}</span>`).join(' ');
 }
 $('sweepRun').onclick = runSweep;
 
@@ -1189,11 +1181,12 @@ $('reseed').onclick = () => {
 };
 
 function renderProfiles() {
-  $('profiles').innerHTML = PROFILE_LIST.map((p) => `
-    <div class="profile ${p.id === state.profile.id ? 'active' : ''}" data-id="${p.id}"
-      title="${p.kind === 'ofdm' ? `OFDM · ${p.nc} נושאים (${p.ndc} נתונים, ${p.pilots.length} פיילוטים) · ${p.bps === 4 ? '16-QAM' : p.bps === 2 ? 'QPSK' : 'BPSK'} · מרווח שמירה ${Math.round((p.cp / SR) * 1000)} ms` : `${p.M}-FSK × ${p.hop} קבוצות · ${p.baud} צלילים בשנייה`} · תדרים ${Math.round(p.tones[0])}–${Math.round(p.tones[p.tones.length - 1])} Hz · ${p.frameSec.toFixed(2)} שנ׳ למסגרת">
-      <input type="radio" name="prof" ${p.id === state.profile.id ? 'checked' : ''}>
-      <div><div class="nm">${p.name} <span class="he">${p.he}</span></div>
+  const how = (p) => (p.kind === 'ofdm' ? `OFDM · ${{ 2: 'QPSK', 4: '16-QAM', 6: '64-QAM' }[p.bps]}` : `${p.M}-FSK × ${p.hop} קבוצות · ${p.baud} צלילים בשנייה`);
+  $('profiles').innerHTML = SPEEDS.map((p) => `
+    <div class="profile ${p === state.profile ? 'active' : ''}" data-id="${p.id}"
+      title="${how(p)} · תדרים ${Math.round(p.tones[0])}–${Math.round(p.tones[p.tones.length - 1])} Hz · ${p.frameSec.toFixed(2)} שנ׳ למסגרת">
+      <input type="radio" name="prof" ${p === state.profile ? 'checked' : ''}>
+      <div><div class="nm">${p.name}</div>
         <div class="hint">${p.note}</div></div>
       <div class="bps"><b>${Math.round(p.netBps)}</b>bit/s נטו</div>
     </div>`).join('');

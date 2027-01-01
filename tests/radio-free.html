@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Free experiments</title></head><body><pre id="out">running…</pre>
+<script type="module">
+// Used by tools/radio.py free: for every transmission of the normal app, cuts out what the other
+// phone heard (by clock time), saves it, and decodes it frame by frame.
+import { SR, SPEEDS, DEFAULT } from '../src/modem/profiles.js';
+import { demodulate } from '../src/modem/demodulator.js';
+import { recordingSnr } from '../src/modem/linkquality.js';
+const out = document.getElementById('out');
+const f32 = async (n) => new Float32Array(await (await fetch(`/captures/${n}.f32`)).arrayBuffer());
+try {
+  const { tx, rx } = await (await fetch('/captures/free-index.json')).json();
+  const rows = [];
+  for (const t of tx) {
+    const x = await f32(t.name);
+    let ok = [];
+    for (const p of [DEFAULT, ...SPEEDS.filter((s) => s.kind === 'fsk')]) { // DEFAULT finds all the OFDM speeds
+      if (!ok.length) ok = demodulate(x, p).frames.filter((f) => f.ok);
+    }
+    if (!ok.length) { rows.push({ ...t, error: 'not a modem transmission' }); continue; }
+    const from = t.t0 - 3000, n = Math.round((t.sec + 8) * SR), y = new Float32Array(n);
+    let got = 0;
+    for (const c of rx) {
+      if (c.role === t.role) continue;
+      const at = Math.round(((c.t0 - from) / 1000) * SR) + c.first;
+      if (at >= n || at + c.len <= 0) continue;
+      const d = await f32(c.name);
+      for (let i = Math.max(0, -at); i < d.length && at + i < n; i++) { y[at + i] = d[i]; got++; }
+    }
+    const { profile: p, msgId, count } = ok[0];
+    const r = { name: t.name, role: t.role, t0: t.t0, sec: t.sec, step: p.step, msgId, sent: ok.length, need: Math.ceil(count / p.blocks), recorded: +(got / SR).toFixed(1) };
+    if (got) {
+      const d = demodulate(y, p);
+      let peak = 0;
+      for (const v of y) peak = Math.max(peak, Math.abs(v));
+      r.ok = d.frames.filter((f) => f.ok && f.msgId === msgId).length;
+      r.snr = recordingSnr(y, d, p);
+      r.peak = peak;
+      r.audio = t.name.replace('free-tx', 'free-heard');
+      await fetch(`/api/audio?name=${r.audio}`, { method: 'POST', body: y });
+    }
+    rows.push(r);
+  }
+  out.textContent = 'RESULT ' + JSON.stringify(rows);
+} catch (e) { out.textContent = 'ERROR ' + e.stack; }
+</script></body></html>

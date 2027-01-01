@@ -8,12 +8,13 @@ import { Rng } from '../dsp/rng.js';
 import { bandpass, design } from '../dsp/filters.js';
 import { fftConvolve } from '../dsp/fft.js';
 import { resampleLinear } from '../dsp/audio-utils.js';
-import { SR, AMP, REF_RMS } from '../modem/profiles.js';
+import { SR, AMP } from '../modem/profiles.js';
 import { makeBackground } from './noise.js';
 
 export const FM_THRESHOLD_DB = 10;
 export const SQUELCH_DB = 4;
 const BLOCK = 8; // channel state (fading, noise level) is updated every 1 ms
+const TONE_RMS = AMP / Math.SQRT2; // level of a tone we send: noise levels are relative to it
 
 export const DEFAULT_PARAMS = {
   seed: 1,
@@ -128,7 +129,7 @@ export function simulate(tx, p) {
   // 1. Background noise at the sender's microphone.
   if (p.bgType !== 'none') {
     const bg = makeBackground(p.bgType, N, SR, rng);
-    const a = REF_RMS * Math.pow(10, p.bgLevel / 20);
+    const a = TONE_RMS * Math.pow(10, p.bgLevel / 20);
     for (let i = 0; i < N; i++) x[i] += a * bg[i];
   }
 
@@ -170,7 +171,7 @@ export function simulate(tx, p) {
   const cnrTrace = new Float32Array(nb);
   const gateTarget = new Float32Array(nb);
   const bwScale = Math.sqrt((SR / 2) / Math.max(100, hi - lo)); // white noise -> in-band level
-  const openSquelchSigma = REF_RMS * 1.2 * bwScale;
+  const openSquelchSigma = TONE_RMS * 1.2 * bwScale;
   const y = new Float32Array(N);
   let clicks = 0;
   for (let b = 0; b < nb; b++) {
@@ -181,7 +182,7 @@ export function simulate(tx, p) {
     let sigma, sig;
     if (carrier) {
       cnr = cnrMean + 20 * Math.log10(Math.max(1e-4, fade[b]));
-      sigma = REF_RMS * Math.pow(10, -audioSnr(cnr) / 20) * bwScale;
+      sigma = TONE_RMS * Math.pow(10, -audioSnr(cnr) / 20) * bwScale;
       sig = 1;
       if (cnr < FM_THRESHOLD_DB + 4) {
         const expected = (clickRate(cnr) * BLOCK) / SR;

@@ -27,6 +27,27 @@ export function toRate(x, fsIn, fsOut) {
   return resampleLinear(y, fsOut / fsIn);
 }
 
+/**
+ * Raises the sample rate, for playing. Browsers draw straight lines between the samples, which
+ * weakens our highest tones by almost 4 dB; this keeps them (windowed-sinc interpolation).
+ */
+export function upsample(x, fsIn, fsOut) {
+  const gcd = (a, b) => (b ? gcd(b, a % b) : a);
+  const up = fsOut / gcd(fsIn, fsOut), down = fsIn / gcd(fsIn, fsOut);
+  const side = 16; // input samples used on each side
+  const kernels = Array.from({ length: up }, (_, phase) => Float32Array.from({ length: 2 * side }, (_, k) => {
+    const t = k + 1 - side - phase / up;
+    return t === 0 ? 1 : (Math.sin(Math.PI * t) / (Math.PI * t)) * (0.5 + 0.5 * Math.cos((Math.PI * t) / side));
+  }));
+  return Float32Array.from({ length: Math.floor((x.length * up) / down) }, (_, i) => {
+    const j = Math.floor((i * down) / up) + 1 - side;
+    const kernel = kernels[(i * down) % up];
+    let v = 0;
+    for (let k = Math.max(0, -j); k < 2 * side && j + k < x.length; k++) v += x[j + k] * kernel[k];
+    return v;
+  });
+}
+
 /** 16-bit mono PCM WAV. */
 export function encodeWav(samples, sampleRate) {
   const buf = new ArrayBuffer(44 + samples.length * 2);

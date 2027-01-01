@@ -117,31 +117,37 @@ OFFLINE_JS = r"""(async () => {
   out.controlled = !!navigator.serviceWorker.controller;
   out.version = document.querySelector('meta[name="sheteh-version"]')?.content;
   out.field = document.body.classList.contains('field') && !document.querySelector('[data-page=tx]').hidden;
-  out.profiles = document.querySelectorAll('#fProfiles .fprof').length;
+  out.buttons = document.querySelectorAll('#fModes .fmode').length;
+  // Speed 8 on radio channel 3 must stay there, and not follow to channel 4.
+  const pick = (id, value, event) => { const el = document.getElementById(id); el.value = value; el.dispatchEvent(new Event(event)); };
+  const speedOn = (channel) => { pick('fChannel', channel, 'change'); return document.getElementById('fSpeed').value; };
+  speedOn(3);
+  pick('fSpeed', 8, 'input');
+  out.channels = `channel 4: speed ${speedOn(4)}, channel 3: speed ${speedOn(3)}`;
   try {
     const ctx = new AudioContext();
     await ctx.audioWorklet.addModule(base + 'src/ui/capture-worklet.js');
     out.worklet = 'ok';
   } catch (e) { out.worklet = 'FAIL ' + e.message; }
   try {
-    const { PROFILES } = await import(base + 'src/modem/profiles.js');
+    const { DEFAULT, speed } = await import(base + 'src/modem/profiles.js');
     const { encodeMessage, toFrames } = await import(base + 'src/modem/message.js');
     const { modulate } = await import(base + 'src/modem/modulator.js');
     const text = 'בדיקה בלי אינטרנט 12345';
-    const P = PROFILES.normal;
     const enc = await encodeMessage({ type: 'text', text });
-    const { samples } = modulate(P, toFrames(enc.bytes, 0x0ff1, P, 0), { warmupMs: 300 });
     const noise = (sec) => new Float32Array(Math.round(sec * 8000)).map(() => (Math.random() - 0.5) * 0.002);
-    const parts = [noise(1), samples, noise(P.frameSec + 4)];
+    const speeds = [DEFAULT, speed(3)]; // one of each kind: OFDM and FSK
+    const parts = speeds.flatMap((p, i) => [noise(1), modulate(p, toFrames(enc.bytes, 0x0ff1 + i, p, 0), { warmupMs: 300 }).samples, noise(p.frameSec + 4)]);
     const w = new Worker(base + 'src/modem/rx-worker.js', { type: 'module' });
     const got = new Promise((res) => {
-      w.onmessage = (e) => { if (e.data.type === 'message') res(e.data.m); };
+      const texts = [];
+      w.onmessage = (e) => { if (e.data.type === 'message' && texts.push(e.data.m.content?.text) === speeds.length) res({ texts }); };
       w.onerror = (e) => res({ error: 'worker error: ' + (e.message || 'failed to load') });
       setTimeout(() => res({ error: 'timeout' }), 90000);
     });
     for (const x of parts) for (let i = 0; i < x.length; i += 4096) w.postMessage({ type: 'push', d: x.slice(i, i + 4096), rate: 8000 });
     const m = await got;
-    out.worker = m.error ? 'FAIL ' + m.error : (m.content?.text === text ? 'decoded' : 'FAIL wrong text: ' + JSON.stringify(m.content).slice(0, 80));
+    out.worker = m.error ? 'FAIL ' + m.error : (m.texts.every((t) => t === text) ? 'decoded' : 'FAIL wrong text: ' + JSON.stringify(m.texts).slice(0, 80));
   } catch (e) { out.worker = 'FAIL ' + e.message; }
   return out;
 })()"""
@@ -191,17 +197,18 @@ def main():
         except Exception:
             pass
         cdp.call("Page.reload", ignoreCache=True)
-        cdp.wait_js("document.readyState === 'complete' && document.querySelectorAll('#fProfiles .fprof').length > 0", 30)
+        cdp.wait_js("document.readyState === 'complete' && document.querySelectorAll('#fModes .fmode').length > 0", 30)
         r = cdp.js(OFFLINE_JS)
-        check(r["controlled"] and r["field"] and r["profiles"] == 4, "offline: app opens in field mode",
-              f"version {r['version']}, {r['profiles']} speed buttons")
+        check(r["controlled"] and r["field"] and r["buttons"] == 4, "offline: app opens in field mode",
+              f"version {r['version']}, {r['buttons']} speed buttons")
+        check(r["channels"] == "channel 4: speed 5, channel 3: speed 8", "offline: speed is remembered per radio channel", r["channels"])
         # development mode: the switch at the bottom, then the lab's first simulated send
         cdp.js("document.getElementById('devToggle').click(), true")
         send = cdp.wait_js("location.hash === '#send' && (document.getElementById('sendMetrics')?.innerText || '').includes('/')"
                            " && document.getElementById('sendMetrics').innerText.replace(/\\s+/g, ' ').trim().slice(0, 90)", 30)
         check(bool(send), "offline: development mode and simulated send run", send or "no result")
         check(r["worklet"] == "ok", "offline: microphone capture worklet loads", r["worklet"])
-        check(r["worker"] == "decoded", "offline: receiver worker decodes a transmission", r["worker"])
+        check(r["worker"] == "decoded", "offline: receiver worker decodes OFDM and FSK", r["worker"])
 
         # 3. a new version is published: offered, and applied only when asked
         dist2 = os.path.join(tmp, "dist2")

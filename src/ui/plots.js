@@ -541,7 +541,7 @@ function drawConstellation(ctx, w, h, frame, profile, truth) {
   }
   ctx.fillStyle = COLORS.dim;
   ctx.font = '11px system-ui';
-  ctx.fillText(profile.bps === 4 ? 'קונסטלציה (16-QAM)' : profile.bps === 2 ? 'קונסטלציה (QPSK)' : 'קונסטלציה (BPSK)', 12, h - 4);
+  ctx.fillText(`קונסטלציה (${{ 2: 'QPSK', 4: '16-QAM', 6: '64-QAM' }[profile.bps]})`, 12, h - 4);
   // Per-carrier SNR
   const gx = 24 + S + 30, gw = w - gx - 10, gh = S;
   const snr = frame.carrierSnr || [];
@@ -576,7 +576,7 @@ export function drawSweep(canvas, { xs, series, xLabel, marks = [] }) {
   if (!xs?.length) {
     ctx.fillStyle = COLORS.dim;
     ctx.font = '13px system-ui';
-    ctx.fillText('הריצו השוואה כדי לראות את אחוז ההצלחה של כל פרופיל.', padL, padT + 30);
+    ctx.fillText('הריצו השוואה כדי לראות את אחוז ההצלחה של כל מהירות.', padL, padT + 30);
     return;
   }
   const x0 = xs[0], x1 = xs[xs.length - 1];

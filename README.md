@@ -13,9 +13,7 @@ turns on the full lab described below.
 ./serve.sh          # then open http://localhost:8642
 ./tests/run.sh      # modem self-tests in headless Chrome (server must be running)
 python3 tools/build.py && python3 tests/offline_check.py   # installable offline app, see below
-# experiments (~2 min each):
-#   /tests/experiment.html?set=easy|hard&trials=8          frame size
-#   /tests/repair-experiment.html?profile=normal&trials=10  repair frames, full delivery incl. resends
+tests/run.sh 'tests/links.html?links=20'                   # every speed on random links: the modem's exam
 ```
 
 ## Field mode (default)
@@ -24,8 +22,13 @@ Two pages, everything real (speaker and microphone, no simulation). `src/ui/fiel
 
 | Page | What is on it |
 |---|---|
-| **📤 שליחה** | The message (sick list / text / small file; the draft is kept on the device, blank rows are skipped, a personal number that is not 7 digits is flagged); 4 speed buttons with the air time of *this* message under each; one big **שדר** button with a progress bar; then the message code and "the receiver asked for N more" (sends N new repair frames) |
-| **📥 קליטה** | One big **listen** button; a microphone level bar; receive progress; the sentence to say over the radio when frames are missing; received messages (kept on the device, last 30) with **copy** (a sick list copies as a tab-separated table); the next-profile recommendation |
+| **📤 שליחה** | The message (sick list / text / small file; the draft is kept on the device, blank rows are skipped, a personal number that is not 7 digits is flagged); the **radio channel** (1–10) and the **speed** (1–10: one slider, and 4 buttons with the air time of *this* message under each); one big **שדר** button with a progress bar; then the message code and "the receiver asked for N more" (sends N new parts) |
+| **📥 קליטה** | One big **listen** button; a microphone level bar; receive progress; the sentence to say over the radio when parts are missing or nothing could be decoded; received messages (kept on the device, last 30) with **copy** (a sick list copies as a tab-separated table); the speed to use for the next message |
+
+**Speed per radio channel:** the app remembers the speed for each of the 10 channels, on the device
+only. When the receiver asks for more parts, that channel drops one speed for the next message. The
+channel number is only a memory key: it is never transmitted, and it says nothing about how to send,
+because the ~3 kHz voice path is the same on every channel. What differs is noise and interference.
 
 Fixed in field mode: repair frames 25%, warm-up 400 ms (changed only in development mode). Also:
 the screen is kept awake while sending or listening (Wake Lock), iPhone audio plays even with
@@ -36,15 +39,15 @@ and graphs (battery), and no simulation runs at start-up.
 
 | Page | For |
 |---|---|
-| **1 · Send** | Write a message, pick speed and distance, send, read the result in plain words |
+| **1 · Send** | Write a message, pick a speed (1–10) and distance, send, read the result in plain words |
 | **2 · Channel lab** | Every channel setting + the full timeline, symbol inspector and spectrum: *why* it failed |
-| **3 · Compare** | Sweep any setting and compare the 3 speeds |
+| **3 · Compare** | Sweep any setting and compare the speeds |
 | **4 · Live audio** | Live microphone: pressure over time, oscilloscope, frequency histogram, waterfall; record & decode; play on speakers |
 | **? מדריך** | Full user guide in Hebrew, from zero |
 
 ### Real test between two laptops
 
-`./serve.sh --lan` on the **receiver** (browsers allow the microphone only on localhost/https), open `http://localhost:8642/#live` there and press Listen. On the sender open the printed LAN address, choose **שידור אמיתי ברמקול** on the Send page and send. The receiver (`src/modem/stream-receiver.js`) listens continuously, tries every profile, and shows which frames to ask for again.
+`./serve.sh --lan` on the **receiver** (browsers allow the microphone only on localhost/https), open `http://localhost:8642/#live` there and press Listen. On the sender open the printed LAN address, choose **שידור אמיתי ברמקול** on the Send page and send. The receiver (`src/modem/stream-receiver.js`) listens continuously, recognises every speed, and says how many more parts to ask for.
 
 
 ## Installable offline app (phones)
@@ -66,9 +69,9 @@ python3 tests/offline_check.py    # headless Chrome: install, go offline, send +
 * Updates download in the background and are applied only when the user taps **עדכן עכשיו**,
   never in the middle of a transmission.
 * **CI** (`.github/workflows/build.yml`): on every push it runs the unit tests and the offline
-  check, and uploads the built app as the artifact `sheteh-app-<version>`. Optional GitHub Pages
-  to GitHub Pages runs on every push to `main` of a public repository, once Settings → Pages →
-  Source is set to "GitHub Actions" (Pages on a private repository needs a paid plan).
+  check, and uploads the built app as the artifact `sheteh-app-<version>`. On a push to `main` of a public
+  repository it also publishes to GitHub Pages, once Settings → Pages → Source is set to
+  "GitHub Actions" (Pages on a private repository needs a paid plan).
 * **Installing:** open https://yonatan7175.github.io/ConnectInField/ on the phone (published by the CI from `main`), then
   Safari → Share → Add to Home Screen (Android: Chrome → Install app). Internet is needed only for
   this first visit and for updates. Any https host works the same way, e.g. the dev server's
@@ -83,62 +86,132 @@ python3 tests/offline_check.py    # headless Chrome: install, go offline, send +
 | Path | What |
 |---|---|
 | `src/modem/` | The modem. No UI code, so it can be reused on phones. |
-| `profiles.js` | Robust / Normal / Fast (M-FSK) and the frame size |
-| `fec.js` | CRC-32, K=7 convolutional code + soft Viterbi, interleaver, scrambler |
-| `frame.js` | Frame packing: msgId, idx, count, len, 48 B payload, CRC |
-| `modulator.js` / `demodulator.js` | Tones and chirp sync / sync search, timing, equalization, decoding |
-| `message.js` | Compact sick-list encoding, Hebrew 1-byte code page, deflate, reassembly |
+| `profiles.js` | The ten speeds: every number that defines them is here |
+| `message.js` / `frame.js` | Message → compact bytes → blocks (+ repair blocks) → frames with a CRC, and back |
+| `erasure.js` | Reed-Solomon across blocks: any k of them rebuild the message |
+| `fec.js` / `ldpc.js` | Error correction inside a frame: K=7 convolutional code + Viterbi (speeds 1–3), LDPC (4–10); CRC-32, interleaver, scrambler |
+| `modulator.js` / `ofdm.js` | Bytes → sound: warm-up tone and FSK / OFDM |
+| `demodulator.js` | Finds the frames in a recording |
+| `fsk-demod.js` / `ofdm-demod.js` | Decodes one frame |
+| `stream-receiver.js` / `rx-worker.js` | Live listening: continuous search in a Web Worker, puts messages together |
+| `linkquality.js` | How good the link is, and which speed to use next |
 | `src/channel/` | The 624 channel simulator (FM threshold, squelch, fading, noises...) |
 | `src/ui/` | The UI: `app.js` = the lab and the mode switch, `field.js` = field mode, `live.js` = live microphone monitor, `editor.js` = message editor |
+| `tests/links.js` | Random links: another pair of phones, radios, places and noises for every seed |
+| `tools/radio.py` + `tests/radio*` | Tests through real radios, see below |
 
-## Model assumptions (to check against a real 624)
+## The ten speeds
+
+One ladder, `SPEEDS` in `profiles.js`. The receiver recognises the speed by itself.
+
+| Speed | Button | Signal | Bits per tone | Data share | Frame | Net bit/s | Needs SNR |
+|---|---|---|---|---|---|---|---|
+| 1 | חסין | FSK, 8 tones × 4 groups | 3 | 49% | 48 B, 5.23 s | 73 | −6 dB |
+| 2 | חסין | FSK, 16 × 2 | 4 | 49% | 48 B, 4.00 s | 96 | −5 |
+| 3 | חסין | FSK, 8 × 2, tones half as long | 3 | 49% | 48 B, 2.66 s | 144 | −4 |
+| 4 | רגיל | OFDM, every bit sent 4 times | 2 | 12.5% | 135 B, 2.25 s | 480 | −2 |
+| 5 | רגיל (default) | OFDM, every bit sent twice | 2 | 25% | 135 B, 1.16 s | 931 | −1 |
+| 6 | מהיר | OFDM | 2 | 50% | 135 B, 0.62 s | 1753 | 1 |
+| 7 | מהיר | OFDM | 4 | 48% | 270 B, 0.62 s | 3506 | 6 |
+| 8 | טורבו | OFDM | 4 | 72% | 405 B, 0.62 s | 5260 | 9.5 |
+| 9 | טורבו | OFDM | 6 | 64% | 540 B, 0.62 s | 7013 | 12.5 |
+| 10 | טורבו | OFDM | 6 | 79% | 675 B, 0.62 s | 8766 | 15.5 |
+
+Speeds 1 and 3 are the signals of the earlier Robust and Normal, so old app versions still
+understand those two. The earlier Fast (192 bit/s) and Turbo (411 / 750 / 1201) are gone.
+
+**Speeds 4–10** are one OFDM signal with seven fillings, so there is one modulator, one receiver and
+one preamble to search for. A frame is a 72 ms preamble and 4, 8 or 16 symbols of 136 ms.
+
+- **Band 400–2800 Hz**, 309 carriers 7.8 Hz apart, 288 with data. Over 300 random links this can carry
+  38% more than the 600–2000 Hz of the old Turbo. 300–3200 Hz would add only 5% more, and depends on
+  how wide the particular radio is.
+- **Symbol 128 ms, guard 8 ms.** The old 32 ms guard would cost 14%, and 16 ms 5% (150 links).
+  Symbols half as long lose 5%, and twice as long gain only 1%.
+- **Preamble = reference:** a known chirp on every other carrier, as loud as the data. It marks the
+  start and shows what the path does to each frequency, so no separate reference symbol is needed.
+- **Pilots:** 1 carrier in 16 is a known value. They track the clocks, and their signs name the speed.
+- **LDPC** instead of the convolutional code: at the same rate 1/2 it needs about 2.5 dB less signal.
+- **Receiver that learns from its own decoding:** when a frame fails, the bits that are already fairly
+  certain become more known values, the path and noise estimates improve, and it tries again (up to 5 times).
+- **Loudness:** speeds 7–10 are sent 3 dB weaker than 4–6, because the radio distorts loud sound and
+  4–6 bits per tone do not forgive it.
+
+**Speeds 1–3** send one tone at a time. *Alternating tone groups* put the echo of the previous tone on
+frequencies the receiver is not listening to. The receiver weighs each bit by how sure it is, and tries
+a second, simpler decision rule when the first fails the CRC.
+
+**Parts, not frames.** A message is cut into blocks (48 B at speeds 1–3, 135 B at 4–10) plus
+Reed-Solomon repair blocks. Any k different blocks rebuild a k-block message, so the receiver only
+says "send 2 more". All OFDM speeds share the block size, so a message can be completed at a slower
+speed than it started with.
+
+## Which speed to use
+
+`src/modem/linkquality.js`. After every transmission the receiver says which speed to use next.
+
+- **One measure:** SNR in the OFDM band, where noise, distortion and late echo all count. Every OFDM
+  frame measures it, even one that did not decode. After FSK it comes from the warm-up tone, which does
+  not show distortion, so from there it recommends speed 5 at most.
+- **`NEEDS`:** on 480 random links, 90% of those that measured this SNR delivered every frame at that
+  speed. The recommendation keeps 2 dB more than that: a failed message costs more time than a slightly slower one.
+- **Nothing arrived at all:** choose חסין (speed 1) and send again; the receiver then says how far to go up.
+
+## How it was tested
+
+Every design choice was made on `tests/links.js`: random simulated links whose ranges are guesses at
+what is out there, **not** fitted to our radios. Recordings from the field were used only afterwards,
+as a check. The new speeds have **not been sent through real radios yet**.
+
+**Frames that arrived, 300 new links of each kind** (none used during design):
+
+| Links | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | Following the recommendation after a message at speed 5 |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| `radio` | 100% | 100% | 100% | 99% | 99% | 93% | 76% | 51% | 30% | 16% | 99% of frames, 3126 bit/s on average |
+| `near` | 100% | 100% | 100% | 99% | 99% | 93% | 73% | 48% | 26% | 11% | 100% of frames, 2856 bit/s on average |
+| `room` | 100% | 100% | 100% | 100% | 100% | 100% | 100% | 96% | 60% | 17% | 100% of frames, 4605 bit/s on average |
+| `hard` | 73% | 71% | 53% | 48% | 30% | 12% | 0% | 0% | 0% | 0% | 73% of frames, 185 bit/s on average |
+
+`radio` = phones held close to the radios, `near` = more echo, `room` = no radio, 1 m apart, `hard` = weak signal.
+
+**Whole deliveries, old app against new, on the same links:** one message at the default speed, then the
+recommended speed; the next message is timed until complete, with 10 s for every "send N more".
+
+| Links (300 each) | 240 B, old → new | 2000 B, old → new |
+|---|---|---|
+| `radio`, `near` | 14.5 → **1.7 s** | 106 → **6.7 s** |
+| `room` | 6.9 → **1.7 s** | 28 → **4.8 s** |
+| the 624 simulator, 0.5–9 km, all kinds of noise | 14.5 → **1.7 s** | not run |
+| `hard` | 37.1 → 37.1 s (mean 39 → 32 s) | not run |
+
+Medians. Everything was delivered, except on `hard`: 76.7% of the messages with both apps, so on very weak
+links the new one is no more reliable. On 3% of the radio links the new app was not faster.
+
+**Rebuilt from the field recordings:** the path, noise and distortion of real transmissions were measured
+and applied to the new signal. Frames that decoded: speed 1 90%, 3 93%, 4 92%, 5 91%, 6 84%, 7 36%, 8 26%,
+9 14%, 10 0%; the old Normal 93%, Fast 89%, Turbo (750 bit/s) 63%. So speed 6 is 2.3 times faster than the
+old Turbo and more reliable. While the link was at its best, 7 and 8 passed 45 and 43 of 48 frames. Later the
+same radios at the same place were 5–7 dB worse, which is why the recommendation matters as much as the speeds.
+
+**The same check on 8 recordings without radios** (laptop → iPhone, 1 m; one of them unusable): speeds 4–5 about 80%,
+6 85%, 7 58%, 8 none; the old Normal and Fast 79%, Turbo 74%. So the simulated `room` links above are too kind to
+speeds 7 and 8. A longer guard (up to 24 ms) did not help speed 8.
+
+## What real radios showed (one pair, 500 m, Dec 2026)
+
+- 650–3000 Hz pass well; below 500 Hz is weak.
+- Above a fairly low level the radio gets hardly any louder, only more distorted.
+- Echo is 19 dB down after 5 ms and 36 dB after 15 ms (phones held against the radios).
+- The clocks of the two phones differed too little to matter.
+- The level of a steady tone moved by up to 6 dB.
+- 30–50 ms were lost after pressing PTT, from the few presses that measured it. The warm-up is 400 ms.
+- Not measured: range, squelch, other radios.
+
+## Model assumptions of the 624 simulator
 
 - Range → CNR: calibrated so 8 km (2 W) / 20 km (15 W) sits just above the FM threshold, with path-loss exponent 3.5.
 - Audio pass band 300–3000 Hz, flat. Real radios have pre-/de-emphasis (see the "tilt" slider).
 - Squelch closes below 4 dB CNR. The real squelch setting is unknown.
-
-## Findings so far (simulation)
-
-- **Frame size:** 48, 32, 24 and 16 B frames were compared under fading and dropouts
-  (`tests/experiment.html`). Shorter frames never improved the success rate
-  meaningfully and always reduced speed. Kept at 48 B.
-- **Fading:** Robust is no better than Normal against fading; Normal is about 2.5× faster.
-  Robust's advantage is a weak signal with the squelch off.
-- **Squelch:** with the squelch on, everything fails at about 9–10 km. With it off, Robust reached about 16 km.
-- **Repair frames** (Reed-Solomon across frames, `src/modem/erasure.js`): any k of the
-  k+m frames rebuild the message. This measured full delivery time for 240 B, including resend rounds
-  with a 10 s voice turnaround (`tests/repair-experiment.html`). Normal profile:
-
-  | repair | edge 8 km | 10 km slow fade | 11 km fading | 12 km fast fade | 20 dropouts/min |
-  |---|---|---|---|---|---|
-  | 0% | 12.0 s | 32.3 s | 37.7 s, some never | 38.7 s | 17.4 s |
-  | 25% | 14.8 s | 20.9 s | 21.3 s | 30.3 s | 14.8 s |
-  | 100% | 21.0 s | 21.0 s | 21.0 s | 24.3 s | 21.0 s |
-
-  Default set to 25%: it costs about 3 s on a good link and saves 10–17 s on bad ones.
-  With Fast + 25%, it was as good as or better than Normal in every scenario tested (7.8 s at the edge of range),
-  so **Fast + 25% repair is the default**. Exception: very weak signals with the squelch off (beyond ~10 km), where Robust is better.
-
-## Over-the-air results (laptop speaker → iPhone mic, ~1 m, Dec 2026)
-
-A remote test mode (`?remote=sender` / `?remote=receiver`, driven by `tools/remote.py`, with
-`tests/gen.html` and `tests/analyze.html`) let us play test transmissions and analyze the phone's
-recordings. **It has been removed from the app** (no polling, no reports, no orange banner). To use it
-again for a test session (the patch no longer applies cleanly; for radio tests use the loop below): `patch -p1 < tools/remote-mode.patch` (and `patch -R -p1 < …` to take it
-out again). `tools/remote.py` and `tests/gen.html … play` need it; the analysis pages
-(`analyze`, `evalreal`, `calib`) work on recordings already in `captures/` without it.
-
-* The room echoes strongly: 8–15 dB below the direct sound from 1 ms to ~25 ms, still −20 dB at 60 ms.
-  The laptop speaker → iPhone path also loses 20–35 dB above ~2.2 kHz.
-* Old profiles failed: Fast (4-FSK, 2 ms symbols, tones to 2.25 kHz) 35% symbol errors, 0 frames;
-  Normal 9–18%; Robust 14%.
-* **Alternating tone groups** (`hop`: symbol *s* uses tone group *s mod G*) move the echo of the
-  previous symbols onto tones the receiver ignores. Measured symbol errors, 5 frames each:
-  8 tones × 4 groups @ 62.5 baud **0.45%**, 8 × 2 @ 125 baud **2.1%**, 4 × 2 @ 250 baud 10%.
-  These are now Robust / Normal (default) / Fast. 21/21 frames arrived with the app's profiles.
-* A decision-directed echo canceller helps with 8+ tones and hurts with 4, so it runs only for M ≥ 8.
-* The simulator's "air" coupling was recalibrated to this room (reverbDb ≈ −10 for a room at 1 m).
-* Mic capture now uses an AudioWorklet and decoding runs in a Web Worker: no audio gaps on the phone.
 
 ## Radio test loop (two phones + two real מ.ק)
 
@@ -149,77 +222,27 @@ One phone plays, the radios carry the sound, the other phone records, the laptop
 3. `tools/radio.py phones`, then `tools/radio.py run sound|speeds|message|leak --label "..."`.
    The sending phone shows when to press and release PTT.
 4. `tools/radio.py compare RUN RUN`: phone to phone against through the radio = the radio alone.
-   `--defs FILE.json` compares candidate profiles, interleaved. `--sim '{"rangeKm":8}'` runs a test through the simulator.
+   `--speeds 5,7,8` picks speeds, `run probe` estimates how many bit/s the link could carry, and
+   `--sim '{"rangeKm":8}'` runs a test through the simulator, without phones.
+5. `tools/radio.py session tests/radio/session.json` = the short series that should confirm the ten
+   speeds on real radios. The phones show the instructions; `--from N` resumes.
+6. `tools/radio.py freemode` opens the normal app on both phones with a recorder behind it, and
+   `tools/radio.py free` reports what was sent, heard and decoded.
 
 Signals: `tests/radio/signals.js`. Analysis: `tests/radio/analysis.js`. Runs are kept in `captures/` (not in git).
 
-## Round 2: research-driven improvements (Dec 2026)
+## Earlier findings (still used)
 
-Tools: `tests/evalreal.html` (a real phone recording + controlled noise / bursts / dropouts,
-many seeds), `tests/ofdmsim.html` (profiles × simulated conditions), `tests/simdiag.html`
-(old vs new receiver frame by frame), `tests/gen.html` + `tools/remote.py play` (over the air).
+- **Frame size** (simulated fading and dropouts): FSK frames of 32, 24 and 16 B never got more messages
+  through than 48 B, and were slower.
+- **Repair blocks:** 25% costs about 3 s on a good link and saves 10–17 s on bad ones, counting 10 s for
+  every "send more" exchange (240 B at the old Normal speed).
+- **Squelch** (simulated): with it on, everything fails at about 9–10 km. With it off, speed 1 reached about 16 km.
+- **Echo in a room, 1 m, laptop → iPhone** (measured): 8–15 dB below the direct sound for the first 25 ms,
+  still −20 dB at 60 ms. Alternating tone groups cut symbol errors there from 9–18% to 0.5–2%.
+- **Soft decisions for FSK:** weighing every bit by the noise of its own tone and moment let speeds 1 and 3
+  work with 3–6 dB more noise on real recordings.
+- **On phones:** capture in an AudioWorklet and decoding in a Web Worker, so no audio is lost while decoding.
 
-1. **Maximum-likelihood soft metric for FSK** (`mlSoft` in demodulator.js). Per tone: learned
-   signal strength and noise (median, smoothed across neighbouring tones); per symbol: noise
-   bursts and the amplitude envelope; a "blank symbol" prior; silent symbols → erasures.
-   Real recordings + white noise: Robust works at −3 dB (was 0), Normal at 0 dB (was 6),
-   Fast at 3 dB (was 12); big gains with babble, engine, dropouts + noise.
-   On simulated FM at the edge of range the classic metric was better, so every frame that
-   fails the ML metric is decoded again with the classic one; the CRC picks the right one.
-   Result: ≥ the old receiver everywhere tested.
-2. **Turbo profile: OFDM** (ofdm.js). 1024-point symbols + 256-sample (32 ms) cyclic prefix,
-   180 carriers in 600–2000 Hz, QPSK, a pilot every 8 carriers (clock drift), a silence after the
-   chirp (its echo hid the reference symbol), iterative channel estimation (re-encode Viterbi
-   output, re-estimate, decode again). 750 bit/s net = 5× Normal. Over the air laptop → iPhone in
-   the echoey room: 20/20 frames, 0.8–3% raw errors. Needs ~15 dB more SNR than Robust.
-   Wider band (to 2400 Hz) was worse over the air: the speaker → mic path loses the highs.
-3. **"Send N more"** instead of "send frames 3, 7": the Reed-Solomon erasure code makes new
-   repair rows on request (rows up to 255); any k distinct rows rebuild the message, so the
-   receiver only says a number, and new frames are useful even if some of them are lost too.
-
-Research sources: Codec2/FreeDV data modes (OFDM + LDPC, DATAC1 980 bit/s in 1.7 kHz);
-ggwave (multi-tone FSK + Reed-Solomon, ~8–16 B/s); Olivia/FT8 (MFSK + strong FEC, weak signals);
-HARQ literature (soft combining / incremental redundancy ≈ 3 dB per retransmission).
-
-## Number of FSK frequencies (field-mode slider)
-
-Each FSK speed can choose every tone from fewer or more frequencies (`M_CHOICES` in profiles.js):
-robust and normal 4 / 8 / 16, fast 2 / 4 / 8. Symbol length, chirp and the 600–2600 Hz band stay
-the same (M × hop is constant), so more frequencies = more bits per tone, but fewer alternating
-groups against echo. The receiver detects the variant by itself; app versions from before the
-slider decode only the default values.
-
-**Turbo** uses the slider for bits per frequency: 1 (BPSK, 411 bit/s net), 2 (QPSK, 750, default) or
-4 (16-QAM, 1201). The user picks the radio channel (1–10) and the level is remembered per channel on
-the device; when the receiver asks for more frames, that channel's level drops one step for the next
-message. The channel number is only a memory key: the audio path is the same on every channel, and
-the number is never transmitted. In simulation 16-QAM works on clean links and fails first on bad ones
-(`tests/ofdmsim.html?only=turbo,turbo-1,turbo-4`). No level but the default has been tried on a radio.
-
-Net bit/s: robust 50 / 73 / 96, normal 99 / 144 / 188, fast 100 / 192 / 278. Simulated
-(`tests/tones-sweep.html`): all deliver nearly everything except in strong echo (−6 dB), where only
-the robust variants and normal-4 got all frames. Receiver load on a desktop: about 1.7× the mean
-of the default profiles alone, worst pass 0.38 s per 1.5 s. Not yet measured on a phone.
-
-## Link quality and profile recommendation
-
-`src/modem/linkquality.js`. The receiver (live page and Send-page simulation) tells which
-profile to use for the next message.
-
-- **SNR from the warm-up tone** (`warmupSnr`): the spectrum around a steady tone is pure
-  noise (its echo is the same tone), so this works for every profile. Accurate to ~1 dB
-  (unit test with known white noise).
-- **Thresholds** (`NEEDS`): warm-up SNR where each profile still delivers ≥ 90% of frames,
-  worst of white / babble / engine noise added to real laptop → iPhone recordings
-  (`tests/calib.html`): Turbo 19, Fast 9, Normal 3, Robust 0 dB; +3 dB margin.
-- **Fades** (`fadeStats`): from the frames' own estimates — a frame ≥ 4 dB below the others
-  or squelch-muted symbols → no Turbo; the worst frame's drop lowers the SNR used.
-  Only frames that are whole in the analysis window count (a frame decoded before its
-  end arrived looked like a fade on the phone).
-- **Lost frames**: > 20% → one step slower; > 5% → never faster than now.
-- Checked against the radio simulator (`tests/recsim.html`, 14 conditions × 3 seeds):
-  23 right, 17 too slow (conservative on purpose), 2 borderline (recommended profile
-  got 89–90% of frames). Over the air in the room all four profiles reported 23–29 dB →
-  Turbo, which matches Turbo's real 100% there.
-- To re-calibrate on a real 624: record transmissions of all profiles (`tests/gen.html`
-  + `tools/remote.py play`), then `tests/calib.html?runs=...`.
+Sources: Codec2/FreeDV data modes (OFDM + LDPC), ggwave (multi-tone FSK + Reed-Solomon),
+Olivia/FT8 (slow FSK for weak signals), HARQ literature ("send more" instead of "send again").

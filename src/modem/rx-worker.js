@@ -1,16 +1,11 @@
 // Runs the StreamReceiver in a background thread, so decoding never blocks the page
 // (and never makes the page miss microphone audio).
 import { StreamReceiver } from './stream-receiver.js';
-import { PROFILES } from './profiles.js';
 
 const rx = new StreamReceiver({
-  onUpdate: (st) => postMessage({ type: 'status', st: slim(st) }),
+  onUpdate: (st) => postMessage({ type: 'status', st: { ...st, profile: st.profile?.id ?? null } }),
   onMessage: (m) => postMessage({ type: 'message', m: { ...m, profile: m.profile.id } }, [m.audio.buffer]),
 });
-
-function slim(st) {
-  return { ...st, profile: st.profile?.id ?? null };
-}
 
 onmessage = (e) => {
   const msg = e.data;
@@ -21,4 +16,3 @@ onmessage = (e) => {
     postMessage({ type: 'recent', id: msg.id, x }, [x.buffer]);
   }
 };
-void PROFILES;
