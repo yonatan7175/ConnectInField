@@ -167,7 +167,7 @@ export async function run() {
     await new Promise((res) => setTimeout(res, 0));
     const { link } = st;
     log(messages === 0 && link?.step === 10 && link.lost === 1 && link.rec.step >= 5 && link.rec.step <= 8,
-      'Live receiver: hears a transmission it cannot decode, and says which speed to use', `heard speed ${link?.step} at ${link?.snr.toFixed(1)} dB -> use ${link?.rec.step}`);
+      'Live receiver: hears a transmission it cannot decode, and says which speed to use', `heard ${link && speed(link.step).name} at ${link?.snr.toFixed(1)} dB -> use ${link && speed(link.rec.step).name}`);
   }
 
   // Link quality: both measures follow the noise. (White noise is the best case for OFDM, which
@@ -208,7 +208,7 @@ export async function run() {
       let n = 0;
       for (let seed = 5001; seed <= 5010; seed++) n += demodulate(pass(samples, randomLink(seed, kind)).rx, p).frames.filter((f) => f.ok).length;
       ok &&= n >= (step === steps[steps.length - 1] ? 32 : 36);
-      rows.push(`speed ${step}: ${n}/40`);
+      rows.push(`${p.name}: ${n}/40`);
     }
     log(ok, `10 random links (${kind})`, rows.join(', '));
   }
@@ -232,7 +232,7 @@ export async function run() {
     const rows = [];
     for (const p of SPEEDS.slice(0, what === 'clean' ? 10 : 8)) {
       const r = await roundTrip(p, sick, params);
-      rows.push({ ok: r.ok === r.frames && JSON.stringify(r.decoded?.rows) === JSON.stringify(sick.rows), text: `${p.step}: ${r.ok}/${r.frames}` });
+      rows.push({ ok: r.ok === r.frames && JSON.stringify(r.decoded?.rows) === JSON.stringify(sick.rows), text: `${p.code}: ${r.ok}/${r.frames}` });
     }
     log(rows.every((r) => r.ok), `624 simulator, ${what}`, rows.map((r) => r.text).join('  '));
   }

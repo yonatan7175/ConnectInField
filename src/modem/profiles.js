@@ -1,8 +1,8 @@
-// The ten speeds, slowest and most robust first.
-//   1-3   FSK: one tone at a time. Slow, but it gets through when nothing else does.
-//   4-10  OFDM (ofdm.js): 288 tones together. All seven sound the same; what changes is how
-//         much data a frame carries.
-// Nobody has to agree on a speed: the receiver recognises it.
+// The speeds, in two separate modes with a scale of their own:
+//   FSK 1-3    very weak reception. One tone at a time: slow, but it gets through when nothing else does.
+//   OFDM 1-7   normal reception (ofdm.js): 288 tones together. All seven sound the same; what
+//              changes is how much data a frame carries.
+// Nobody has to agree on a mode or a speed: the receiver recognises them.
 
 export const SR = 8000; // the radio voice channel is < 4 kHz, so 8 kHz is plenty
 export const AMP = 0.5; // tone amplitude: 6 dB of headroom before the radio's limiter
@@ -81,29 +81,42 @@ function makeOfdm(d) {
   };
 }
 
-// ---------- the ladder ----------
-/** The app's four buttons: each covers the speeds from `from` up, and starts at `start`. */
-export const MODES = [
-  { id: 'robust', name: 'חסין', from: 1, start: 1 },
-  { id: 'normal', name: 'רגיל', from: 4, start: 5 },
-  { id: 'fast', name: 'מהיר', from: 6, start: 7 },
-  { id: 'turbo', name: 'טורבו', from: 8, start: 8 },
-];
-export const modeOf = (step) => MODES.filter((m) => step >= m.from).pop();
+// ---------- the modes and their speeds ----------
+export const MODES = {
+  fsk: { kind: 'fsk', name: 'FSK', title: 'קליטה חלשה מאוד' },
+  ofdm: { kind: 'ofdm', name: 'OFDM', title: 'קליטה רגילה' },
+};
 
-/** SPEEDS[0] is speed 1. netBps: message bits per second, after all the overhead. */
-export const SPEEDS = [...FSK.map(makeFsk), ...LEVELS.map(makeOfdm)].map((p, i) => ({
-  ...p,
-  step: i + 1,
-  name: `${modeOf(i + 1).name} ${i + 1}`,
-  frameSec: p.frameLen / SR,
-  netBps: (p.blocks * p.block * 8 * SR) / p.frameLen,
-  maxBytes: MAX_BLOCKS * p.block,
+/**
+ * All the speeds, slowest and most robust first. What people see is the mode and the level in it;
+ * step (1-10) is the place in this list, for code that compares speeds across the modes.
+ * netBps: message bits per second, after all the overhead.
+ */
+export const SPEEDS = [FSK.map(makeFsk), LEVELS.map(makeOfdm)].flatMap((list) => list.map((p, i) => {
+  const mode = MODES[p.kind], level = i + 1;
+  return {
+    ...p, mode, level,
+    step: (p.kind === 'ofdm' ? FSK.length : 0) + level,
+    name: `${mode.name} ${level}`,
+    title: `${mode.title}, מהירות ${level}`,
+    code: mode.name[0] + level, // F1..F3, O1..O7: for the test tools
+    frameSec: p.frameLen / SR,
+    netBps: (p.blocks * p.block * 8 * SR) / p.frameLen,
+    maxBytes: MAX_BLOCKS * p.block,
+  };
 }));
 export const PROFILES = Object.fromEntries(SPEEDS.map((p) => [p.id, p]));
-/** Speed number -> profile, within the ladder's ends. */
+/** Place in SPEEDS (1-10) -> profile, within its ends. */
 export const speed = (step) => SPEEDS[Math.max(1, Math.min(SPEEDS.length, step)) - 1];
-export const DEFAULT = speed(5);
+/** The speeds of one mode, level 1 first. */
+export const speedsOf = (kind) => SPEEDS.filter((p) => p.kind === kind);
+/** 'O2' -> OFDM 2. */
+export const byCode = (code) => {
+  const p = SPEEDS.find((s) => s.code === code.toUpperCase());
+  if (!p) throw new Error(`no speed ${code}: use F1-F3 or O1-O7`);
+  return p;
+};
+export const DEFAULT = byCode('O2');
 
 // Sync chirp of the FSK frames: sweep range (Hz).
 export const CHIRP_F0 = 500;

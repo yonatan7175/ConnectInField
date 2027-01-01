@@ -118,12 +118,16 @@ OFFLINE_JS = r"""(async () => {
   out.version = document.querySelector('meta[name="sheteh-version"]')?.content;
   out.field = document.body.classList.contains('field') && !document.querySelector('[data-page=tx]').hidden;
   out.buttons = document.querySelectorAll('#fModes .fmode').length;
-  // Speed 8 on radio channel 3 must stay there, and not follow to channel 4.
-  const pick = (id, value, event) => { const el = document.getElementById(id); el.value = value; el.dispatchEvent(new Event(event)); };
-  const speedOn = (channel) => { pick('fChannel', channel, 'change'); return document.getElementById('fSpeed').value; };
-  speedOn(3);
-  pick('fSpeed', 8, 'input');
-  out.channels = `channel 4: speed ${speedOn(4)}, channel 3: speed ${speedOn(3)}`;
+  // Mode and speed are kept per radio channel, and each mode keeps its own speed.
+  const el = (id) => document.getElementById(id);
+  const pick = (id, value, event) => { el(id).value = value; el(id).dispatchEvent(new Event(event)); };
+  const tap = (kind) => document.querySelector(`#fModes [data-kind=${kind}]`).click();
+  const shown = () => `${document.querySelector('.fmode.active').dataset.kind} ${el('fSpeed').value}/${el('fSpeed').max}`;
+  const on = (channel) => { pick('fChannel', channel, 'change'); return shown(); };
+  on(3); pick('fSpeed', 5, 'input'); tap('fsk'); pick('fSpeed', 2, 'input');
+  const seen = [shown(), on(4), on(3)];
+  tap('ofdm');
+  out.channels = [...seen, shown()].join(', ');
   try {
     const ctx = new AudioContext();
     await ctx.audioWorklet.addModule(base + 'src/ui/capture-worklet.js');
@@ -199,9 +203,9 @@ def main():
         cdp.call("Page.reload", ignoreCache=True)
         cdp.wait_js("document.readyState === 'complete' && document.querySelectorAll('#fModes .fmode').length > 0", 30)
         r = cdp.js(OFFLINE_JS)
-        check(r["controlled"] and r["field"] and r["buttons"] == 4, "offline: app opens in field mode",
-              f"version {r['version']}, {r['buttons']} speed buttons")
-        check(r["channels"] == "channel 4: speed 5, channel 3: speed 8", "offline: speed is remembered per radio channel", r["channels"])
+        check(r["controlled"] and r["field"] and r["buttons"] == 2, "offline: app opens in field mode",
+              f"version {r['version']}, {r['buttons']} reception buttons")
+        check(r["channels"] == "fsk 2/3, ofdm 2/7, fsk 2/3, ofdm 5/7", "offline: mode and speed are remembered per radio channel", r["channels"])
         # development mode: the switch at the bottom, then the lab's first simulated send
         cdp.js("document.getElementById('devToggle').click(), true")
         send = cdp.wait_js("location.hash === '#send' && (document.getElementById('sendMetrics')?.innerText || '').includes('/')"

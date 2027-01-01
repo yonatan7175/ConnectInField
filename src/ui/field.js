@@ -1,10 +1,10 @@
 // Field mode: the simple app for soldiers. Two pages:
-//   Send:   what to send, radio channel and speed, one big button (plays through the speaker
-//           for real), then "the receiver asked for N more".
+//   Send:   what to send, radio channel, normal (OFDM) or very weak (FSK) reception with
+//           a speed, one big button (plays through the speaker for real), then "the receiver asked for N more".
 //   Listen: one big button; messages appear by themselves, kept on the device.
 // Development mode (the lab) is the rest of the app; both share the modem, the speaker
 // playback, the microphone monitor and the receiver worker, which app.js passes in.
-import { SR, SPEEDS, MODES, DEFAULT, speed, modeOf } from '../modem/profiles.js';
+import { SR, MODES, DEFAULT, speed, speedsOf } from '../modem/profiles.js';
 import { modulate } from '../modem/modulator.js';
 import { encodeMessage, toFrames, moreFrames, sizeOf } from '../modem/message.js';
 import { buildEditor, renderContent } from './editor.js';
@@ -13,12 +13,7 @@ const $ = (id) => document.getElementById(id);
 const KEY = { draft: 'sheteh.field.draft', channel: 'sheteh.field.channel', speeds: 'sheteh.field.speeds', inbox: 'sheteh.field.inbox' };
 const INBOX_MAX = 30;
 const CHANNELS = 10; // the radio's presets
-const WHEN = {
-  robust: 'קשר חלש או רועש',
-  normal: 'מומלץ ברוב המקרים',
-  fast: 'קשר טוב',
-  turbo: 'קשר חזק בלבד',
-};
+const WHEN = { ofdm: 'ברוב המקרים', fsk: 'איטי, הכי עמיד לרעש' };
 
 const load = (k, def) => {
   try {
@@ -86,12 +81,19 @@ export function initField({ play, stopPlayback, ac, monitor, receiver, settings,
   // Send
   // -------------------------------------------------------------------------
   // The speed that works is remembered per radio channel, because noise and interference differ
-  // from channel to channel. Kept on this device, never sent: { 3: { step: 7, lowered: false } }
+  // from channel to channel. Kept on this device, never sent:
+  //   { 3: { kind: 'ofdm', fsk: 1, ofdm: 4, lowered: false } }
+  // Each mode keeps its own speed, so switching back and forth does not lose it.
   let channel = Math.min(CHANNELS, Math.max(1, Math.round(+load(KEY.channel, 1)) || 1));
   const speeds = load(KEY.speeds, {});
-  const chosen = () => speed(speeds[channel]?.step ?? DEFAULT.step);
-  function choose(step, lowered = false) {
-    speeds[channel] = { step, lowered };
+  function setting() {
+    const s = speeds[channel] ?? {};
+    const old = s.step && speed(s.step); // earlier versions kept one number, 1-10
+    return { kind: DEFAULT.kind, fsk: 1, ofdm: DEFAULT.level, lowered: false, ...(old ? { kind: old.kind, [old.kind]: old.level, lowered: !!s.lowered } : s) };
+  }
+  const chosen = (kind = setting().kind) => speedsOf(kind)[setting()[kind] - 1];
+  function choose(change) {
+    speeds[channel] = { ...setting(), lowered: false, ...change };
     store(KEY.speeds, speeds);
     renderSpeed();
   }
@@ -132,29 +134,30 @@ export function initField({ play, stopPlayback, ac, monitor, receiver, settings,
   const airSec = (p, bytes) => settings().warmupMs / 1000 + sizeOf(bytes, p, settings().repair).frames * p.frameSec + 0.1;
 
   function renderSpeed() {
-    const now = chosen();
-    $('fModes').innerHTML = MODES.map((m) => {
-      const active = m === modeOf(now.step);
-      const p = active ? now : speed(m.start);
+    const { lowered } = setting();
+    const now = chosen(), levels = speedsOf(now.kind).length;
+    $('fModes').innerHTML = [MODES.ofdm, MODES.fsk].map(({ kind, title }) => {
+      const p = chosen(kind), on = p === now;
       const big = enc?.bytes?.length > p.maxBytes;
       const time = !enc?.bytes ? '' : big ? 'גדול מדי' : 'כ-' + fmtSec(airSec(p, enc.bytes));
-      return `<button class="fmode ${active ? 'active' : ''}" data-step="${p.step}" ${big ? 'disabled' : ''} aria-pressed="${active}">
-        <b>${m.name}</b><span>${WHEN[m.id]}</span><em>${time}</em></button>`;
+      return `<button class="fmode ${on ? 'active' : ''}" data-kind="${kind}" ${big && !on ? 'disabled' : ''} aria-pressed="${on}">
+        <b>${title}</b><span>${WHEN[kind]}</span><em>${time}</em></button>`;
     }).join('');
-    $('fSpeed').max = SPEEDS.length;
-    $('fSpeed').value = now.step;
-    $('fSpeed').setAttribute('aria-valuetext', now.name);
-    $('fSpeedN').textContent = now.step;
+    $('fSpeed').max = levels;
+    $('fSpeed').value = now.level;
+    $('fSpeed').setAttribute('aria-valuetext', now.title);
+    $('fSpeedN').textContent = now.level;
+    $('fSpeedMax').textContent = `${levels}: מהיר`;
     $('fSpeedHint').innerHTML = `<b>${Math.round(now.netBps).toLocaleString('he-IL')} ביט בשנייה.</b> `
-      + (speeds[channel]?.lowered ? `הורד בשלב אחד, כי המקבל ביקש עוד בערוץ ${channel}. אפשר להעלות חזרה.`
+      + (lowered ? `הורד בשלב אחד, כי המקבל ביקש עוד בערוץ ${channel}. אפשר להעלות חזרה.`
         : now === DEFAULT ? 'מומלץ להתחלה. אחרי ההודעה הראשונה, הטלפון המקבל יגיד לאיזו מהירות לעבור.'
           : now.note);
   }
   $('fModes').onclick = (e) => {
     const b = e.target.closest('.fmode');
-    if (b && !b.disabled && !b.classList.contains('active')) choose(+b.dataset.step);
+    if (b && !b.disabled && !b.classList.contains('active')) choose({ kind: b.dataset.kind });
   };
-  $('fSpeed').oninput = (e) => choose(+e.target.value);
+  $('fSpeed').oninput = (e) => choose({ [setting().kind]: +e.target.value });
 
   function setTxStatus(kind, html) {
     const el = $('fTxStatus');
@@ -219,7 +222,7 @@ export function initField({ play, stopPlayback, ac, monitor, receiver, settings,
     }
     const profile = chosen();
     if (enc.bytes.length > profile.maxBytes) {
-      setTxStatus('bad', 'ההודעה גדולה מדי למהירות הזאת. בחרו מהירות גבוהה יותר או קצרו אותה.');
+      setTxStatus('bad', `ההודעה גדולה מדי. ${profile.kind === 'fsk' ? 'עברו לקליטה רגילה או קצרו אותה.' : 'קצרו אותה.'}`);
       return;
     }
     start(enc.bytes, profile, newId());
@@ -242,9 +245,11 @@ export function initField({ play, stopPlayback, ac, monitor, receiver, settings,
     if (!monitor.running) audioSession('playback');
     ac().resume();
     // Parts were lost, so this speed is too much for the channel: one step down, once per message.
-    if (!tx.slowed && chosen() === tx.profile && tx.profile.step > 1) choose(tx.profile.step - 1, true);
+    // Only within the mode: very weak reception is far slower, so it is the user's choice.
+    const { kind, level } = tx.profile;
+    if (!tx.slowed && chosen() === tx.profile && level > 1) choose({ [kind]: level - 1, lowered: true });
     tx.slowed = true;
-    // Parts of one message must all be of one size, which FSK and OFDM do not share.
+    // Parts of one message must all be of one size, which the two modes do not share.
     if (chosen().block === tx.profile.block) tx.profile = chosen();
     const frames = moreFrames(tx.bytes, tx.msgId, tx.profile, tx.next, n);
     tx.next += frames.length * tx.profile.blocks;
@@ -342,7 +347,7 @@ export function initField({ play, stopPlayback, ac, monitor, receiver, settings,
     } else if (st.hearing) {
       setRxStatus('busy', '👂 שומע שידור…');
     } else if (st.link?.lost === 1) {
-      setRxStatus('part', `⚠ נשמע שידור במהירות ${st.link.step}, אבל אי אפשר היה לפענח אותו`);
+      setRxStatus('part', `⚠ נשמע שידור (${speed(st.link.step).title}), אבל אי אפשר היה לפענח אותו`);
     } else {
       setRxStatus('idle', '🎙 מאזין. ממתין לשידור…');
     }

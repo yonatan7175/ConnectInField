@@ -22,11 +22,12 @@ Two pages, everything real (speaker and microphone, no simulation). `src/ui/fiel
 
 | Page | What is on it |
 |---|---|
-| **📤 שליחה** | The message (sick list / text / small file; the draft is kept on the device, blank rows are skipped, a personal number that is not 7 digits is flagged); the **radio channel** (1–10) and the **speed** (1–10: one slider, and 4 buttons with the air time of *this* message under each); one big **שדר** button with a progress bar; then the message code and "the receiver asked for N more" (sends N new parts) |
+| **📤 שליחה** | The message (sick list / text / small file; the draft is kept on the device, blank rows are skipped, a personal number that is not 7 digits is flagged); the **radio channel** (1–10) and a choice with the air time of *this* message under each: **normal reception** (OFDM, speeds 1–7) or **very weak reception** (FSK, speeds 1–3), each with its own speed slider; one big **שדר** button with a progress bar; then the message code and "the receiver asked for N more" (sends N new parts) |
 | **📥 קליטה** | One big **listen** button; a microphone level bar; receive progress; the sentence to say over the radio when parts are missing or nothing could be decoded; received messages (kept on the device, last 30) with **copy** (a sick list copies as a tab-separated table); the speed to use for the next message |
 
-**Speed per radio channel:** the app remembers the speed for each of the 10 channels, on the device
-only. When the receiver asks for more parts, that channel drops one speed for the next message. The
+**Mode and speed per radio channel:** the app remembers the mode, and the speed in each mode, for each of
+the 10 channels, on the device only. When the receiver asks for more parts, that channel drops one speed
+for the next message, within the same mode: very weak reception is always the user's choice. The
 channel number is only a memory key: it is never transmitted, and it says nothing about how to send,
 because the ~3 kHz voice path is the same on every channel. What differs is noise and interference.
 
@@ -39,7 +40,7 @@ and graphs (battery), and no simulation runs at start-up.
 
 | Page | For |
 |---|---|
-| **1 · Send** | Write a message, pick a speed (1–10) and distance, send, read the result in plain words |
+| **1 · Send** | Write a message, pick a speed (FSK 1–3 or OFDM 1–7) and distance, send, read the result in plain words |
 | **2 · Channel lab** | Every channel setting + the full timeline, symbol inspector and spectrum: *why* it failed |
 | **3 · Compare** | Sweep any setting and compare the speeds |
 | **4 · Live audio** | Live microphone: pressure over time, oscilloscope, frequency histogram, waterfall; record & decode; play on speakers |
@@ -86,10 +87,10 @@ python3 tests/offline_check.py    # headless Chrome: install, go offline, send +
 | Path | What |
 |---|---|
 | `src/modem/` | The modem. No UI code, so it can be reused on phones. |
-| `profiles.js` | The ten speeds: every number that defines them is here |
+| `profiles.js` | The two modes and their speeds: every number that defines them is here |
 | `message.js` / `frame.js` | Message → compact bytes → blocks (+ repair blocks) → frames with a CRC, and back |
 | `erasure.js` | Reed-Solomon across blocks: any k of them rebuild the message |
-| `fec.js` / `ldpc.js` | Error correction inside a frame: K=7 convolutional code + Viterbi (speeds 1–3), LDPC (4–10); CRC-32, interleaver, scrambler |
+| `fec.js` / `ldpc.js` | Error correction inside a frame: K=7 convolutional code + Viterbi (FSK), LDPC (OFDM); CRC-32, interleaver, scrambler |
 | `modulator.js` / `ofdm.js` | Bytes → sound: warm-up tone and FSK / OFDM |
 | `demodulator.js` | Finds the frames in a recording |
 | `fsk-demod.js` / `ofdm-demod.js` | Decodes one frame |
@@ -100,27 +101,30 @@ python3 tests/offline_check.py    # headless Chrome: install, go offline, send +
 | `tests/links.js` | Random links: another pair of phones, radios, places and noises for every seed |
 | `tools/radio.py` + `tests/radio*` | Tests through real radios, see below |
 
-## The ten speeds
+## The two modes and their speeds
 
-One ladder, `SPEEDS` in `profiles.js`. The receiver recognises the speed by itself.
+Two separate modes, each with a scale that starts at 1: **FSK 1–3** for very weak reception and **OFDM 1–7**
+for normal reception. The numbers of the two are not related. The receiver recognises mode and speed by
+itself. In the code, `SPEEDS` in `profiles.js` lists all ten, slowest first: `kind` and `level` are what people
+see, `step` (1–10) is the place in that list. The test tools call them F1–F3 and O1–O7.
 
-| Speed | Button | Signal | Bits per tone | Data share | Frame | Net bit/s | Needs SNR |
-|---|---|---|---|---|---|---|---|
-| 1 | חסין | FSK, 8 tones × 4 groups | 3 | 49% | 48 B, 5.23 s | 73 | −6 dB |
-| 2 | חסין | FSK, 16 × 2 | 4 | 49% | 48 B, 4.00 s | 96 | −5 |
-| 3 | חסין | FSK, 8 × 2, tones half as long | 3 | 49% | 48 B, 2.66 s | 144 | −4 |
-| 4 | רגיל | OFDM, every bit sent 4 times | 2 | 12.5% | 135 B, 2.25 s | 480 | −2 |
-| 5 | רגיל (default) | OFDM, every bit sent twice | 2 | 25% | 135 B, 1.16 s | 931 | −1 |
-| 6 | מהיר | OFDM | 2 | 50% | 135 B, 0.62 s | 1753 | 1 |
-| 7 | מהיר | OFDM | 4 | 48% | 270 B, 0.62 s | 3506 | 6 |
-| 8 | טורבו | OFDM | 4 | 72% | 405 B, 0.62 s | 5260 | 9.5 |
-| 9 | טורבו | OFDM | 6 | 64% | 540 B, 0.62 s | 7013 | 12.5 |
-| 10 | טורבו | OFDM | 6 | 79% | 675 B, 0.62 s | 8766 | 15.5 |
+| Speed | Signal | Bits per tone | Data share | Frame | Net bit/s | Needs SNR |
+|---|---|---|---|---|---|---|
+| **FSK 1** | FSK, 8 tones × 4 groups | 3 | 49% | 48 B, 5.23 s | 73 | −6 dB |
+| **FSK 2** | FSK, 16 × 2 | 4 | 49% | 48 B, 4.00 s | 96 | −5 |
+| **FSK 3** | FSK, 8 × 2, tones half as long | 3 | 49% | 48 B, 2.66 s | 144 | −4 |
+| **OFDM 1** | OFDM, every bit sent 4 times | 2 | 12.5% | 135 B, 2.25 s | 480 | −2 |
+| **OFDM 2** (default) | OFDM, every bit sent twice | 2 | 25% | 135 B, 1.16 s | 931 | −1 |
+| **OFDM 3** | OFDM | 2 | 50% | 135 B, 0.62 s | 1753 | 1 |
+| **OFDM 4** | OFDM | 4 | 48% | 270 B, 0.62 s | 3506 | 6 |
+| **OFDM 5** | OFDM | 4 | 72% | 405 B, 0.62 s | 5260 | 9.5 |
+| **OFDM 6** | OFDM | 6 | 64% | 540 B, 0.62 s | 7013 | 12.5 |
+| **OFDM 7** | OFDM | 6 | 79% | 675 B, 0.62 s | 8766 | 15.5 |
 
-Speeds 1 and 3 are the signals of the earlier Robust and Normal, so old app versions still
+FSK 1 and FSK 3 are the signals of the earlier Robust and Normal, so old app versions still
 understand those two. The earlier Fast (192 bit/s) and Turbo (411 / 750 / 1201) are gone.
 
-**Speeds 4–10** are one OFDM signal with seven fillings, so there is one modulator, one receiver and
+**OFDM 1–7** are one signal with seven fillings, so there is one modulator, one receiver and
 one preamble to search for. A frame is a 72 ms preamble and 4, 8 or 16 symbols of 136 ms.
 
 - **Band 400–2800 Hz**, 309 carriers 7.8 Hz apart, 288 with data. Over 300 random links this can carry
@@ -134,14 +138,14 @@ one preamble to search for. A frame is a 72 ms preamble and 4, 8 or 16 symbols o
 - **LDPC** instead of the convolutional code: at the same rate 1/2 it needs about 2.5 dB less signal.
 - **Receiver that learns from its own decoding:** when a frame fails, the bits that are already fairly
   certain become more known values, the path and noise estimates improve, and it tries again (up to 5 times).
-- **Loudness:** speeds 7–10 are sent 3 dB weaker than 4–6, because the radio distorts loud sound and
+- **Loudness:** OFDM 4–7 are sent 3 dB weaker than 1–3, because the radio distorts loud sound and
   4–6 bits per tone do not forgive it.
 
-**Speeds 1–3** send one tone at a time. *Alternating tone groups* put the echo of the previous tone on
+**FSK 1–3** send one tone at a time. *Alternating tone groups* put the echo of the previous tone on
 frequencies the receiver is not listening to. The receiver weighs each bit by how sure it is, and tries
 a second, simpler decision rule when the first fails the CRC.
 
-**Parts, not frames.** A message is cut into blocks (48 B at speeds 1–3, 135 B at 4–10) plus
+**Parts, not frames.** A message is cut into blocks (48 B in FSK, 135 B in OFDM) plus
 Reed-Solomon repair blocks. Any k different blocks rebuild a k-block message, so the receiver only
 says "send 2 more". All OFDM speeds share the block size, so a message can be completed at a slower
 speed than it started with.
@@ -152,10 +156,10 @@ speed than it started with.
 
 - **One measure:** SNR in the OFDM band, where noise, distortion and late echo all count. Every OFDM
   frame measures it, even one that did not decode. After FSK it comes from the warm-up tone, which does
-  not show distortion, so from there it recommends speed 5 at most.
+  not show distortion, so from there it recommends OFDM 2 at most.
 - **`NEEDS`:** on 480 random links, 90% of those that measured this SNR delivered every frame at that
   speed. The recommendation keeps 2 dB more than that: a failed message costs more time than a slightly slower one.
-- **Nothing arrived at all:** choose חסין (speed 1) and send again; the receiver then says how far to go up.
+- **Nothing arrived at all:** choose קליטה חלשה מאוד (FSK 1) and send again; the receiver then says how far to go up.
 
 ## How it was tested
 
@@ -165,7 +169,7 @@ as a check. The new speeds have **not been sent through real radios yet**.
 
 **Frames that arrived, 300 new links of each kind** (none used during design):
 
-| Links | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | Following the recommendation after a message at speed 5 |
+| Links | FSK 1 | 2 | 3 | OFDM 1 | 2 | 3 | 4 | 5 | 6 | 7 | Following the recommendation after a message at OFDM 2 |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | `radio` | 100% | 100% | 100% | 99% | 99% | 93% | 76% | 51% | 30% | 16% | 99% of frames, 3126 bit/s on average |
 | `near` | 100% | 100% | 100% | 99% | 99% | 93% | 73% | 48% | 26% | 11% | 100% of frames, 2856 bit/s on average |
@@ -188,14 +192,14 @@ Medians. Everything was delivered, except on `hard`: 76.7% of the messages with 
 links the new one is no more reliable. On 3% of the radio links the new app was not faster.
 
 **Rebuilt from the field recordings:** the path, noise and distortion of real transmissions were measured
-and applied to the new signal. Frames that decoded: speed 1 90%, 3 93%, 4 92%, 5 91%, 6 84%, 7 36%, 8 26%,
-9 14%, 10 0%; the old Normal 93%, Fast 89%, Turbo (750 bit/s) 63%. So speed 6 is 2.3 times faster than the
+and applied to the new signal. Frames that decoded: FSK 1 90%, FSK 3 93%, OFDM 1 92%, 2 91%, 3 84%, 4 36%, 5 26%,
+6 14%, 7 0%; the old Normal 93%, Fast 89%, Turbo (750 bit/s) 63%. So OFDM 3 is 2.3 times faster than the
 old Turbo and more reliable. While the link was at its best, 7 and 8 passed 45 and 43 of 48 frames. Later the
 same radios at the same place were 5–7 dB worse, which is why the recommendation matters as much as the speeds.
 
-**The same check on 8 recordings without radios** (laptop → iPhone, 1 m; one of them unusable): speeds 4–5 about 80%,
+**The same check on 8 recordings without radios** (laptop → iPhone, 1 m; one of them unusable): OFDM 1–2 about 80%,
 6 85%, 7 58%, 8 none; the old Normal and Fast 79%, Turbo 74%. So the simulated `room` links above are too kind to
-speeds 7 and 8. A longer guard (up to 24 ms) did not help speed 8.
+OFDM 4 and 5. A longer guard (up to 24 ms) did not help OFDM 5.
 
 ## What real radios showed (one pair, 500 m, Dec 2026)
 
@@ -222,7 +226,7 @@ One phone plays, the radios carry the sound, the other phone records, the laptop
 3. `tools/radio.py phones`, then `tools/radio.py run sound|speeds|message|leak --label "..."`.
    The sending phone shows when to press and release PTT.
 4. `tools/radio.py compare RUN RUN`: phone to phone against through the radio = the radio alone.
-   `--speeds 5,7,8` picks speeds, `run probe` estimates how many bit/s the link could carry, and
+   `--speeds O2,O4,F1` picks speeds, `run probe` estimates how many bit/s the link could carry, and
    `--sim '{"rangeKm":8}'` runs a test through the simulator, without phones.
 5. `tools/radio.py session tests/radio/session.json` = the short series that should confirm the ten
    speeds on real radios. The phones show the instructions; `--from N` resumes.
@@ -237,10 +241,10 @@ Signals: `tests/radio/signals.js`. Analysis: `tests/radio/analysis.js`. Runs are
   through than 48 B, and were slower.
 - **Repair blocks:** 25% costs about 3 s on a good link and saves 10–17 s on bad ones, counting 10 s for
   every "send more" exchange (240 B at the old Normal speed).
-- **Squelch** (simulated): with it on, everything fails at about 9–10 km. With it off, speed 1 reached about 16 km.
+- **Squelch** (simulated): with it on, everything fails at about 9–10 km. With it off, FSK 1 reached about 16 km.
 - **Echo in a room, 1 m, laptop → iPhone** (measured): 8–15 dB below the direct sound for the first 25 ms,
   still −20 dB at 60 ms. Alternating tone groups cut symbol errors there from 9–18% to 0.5–2%.
-- **Soft decisions for FSK:** weighing every bit by the noise of its own tone and moment let speeds 1 and 3
+- **Soft decisions for FSK:** weighing every bit by the noise of its own tone and moment let FSK 1 and FSK 3
   work with 3–6 dB more noise on real recordings.
 - **On phones:** capture in an AudioWorklet and decoding in a Web Worker, so no audio is lost while decoding.
 

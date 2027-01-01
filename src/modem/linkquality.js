@@ -9,12 +9,12 @@ import { warmupTone } from './modulator.js';
 import { fft } from '../dsp/fft.js';
 
 /**
- * The SNR each speed needs, speed 1 first. On 480 random simulated links (tests/links.js), 90% of
+ * The SNR each speed needs, in the order of SPEEDS. On 480 random simulated links (tests/links.js), 90% of
  * those that measured this much delivered every frame, whichever speed did the measuring.
  */
 export const NEEDS = [-6, -5, -4, -2, -1, 1, 6, 9.5, 12.5, 15.5];
 const MARGIN = 2; // dB. A failed message costs more time than a slightly slower one
-const FSK_LIMIT = 5; // the tone says nothing about distortion, so from FSK go no further than this
+const FSK_LIMIT = 5; // the tone says nothing about distortion, so from FSK go no further than this step (OFDM 2)
 
 const L = 1024; // 128 ms analysis window
 const hannW = Float64Array.from({ length: L }, (_, n) => 0.5 - 0.5 * Math.cos((2 * Math.PI * n) / L));

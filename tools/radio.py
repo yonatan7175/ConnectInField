@@ -5,7 +5,7 @@ phones (?phone=a and ?phone=b).
 
   tools/radio.py phones                              are both phones ready?
   tools/radio.py run sound  --label "no radio"       measure the channel (3 presses)
-  tools/radio.py run speeds --label "5 m" --reps 3   frames at every speed (or --speeds 5,7,8)
+  tools/radio.py run speeds --label "5 m" --reps 3   frames at every speed (or --speeds O2,O4,F1)
   tools/radio.py run message                         a full message at every speed
   tools/radio.py run leak                            no PTT: nothing may arrive
   tools/radio.py run speeds --sim '{"rangeKm":8}'    same test through the simulator, no phones
@@ -232,7 +232,7 @@ def free(hours):
             lines.append((r["t0"], f"{'':8} {r['role'].upper()}: {r['error']}"))
             continue
         app = [m for m in of("free-msg") if m["msgId"] == r["msgId"] and m["role"] != r["role"]]
-        lines.append((r["t0"], f"{r['role'].upper()}  {r['msgId']:04X}  speed {r['step']:<2} {r['sec']:5.1f} s  frames {r.get('ok', '-')}/{r['sent']} (needs {r['need']})  SNR {num(r.get('snr'))}  peak {num(r.get('peak'))}  app: "
+        lines.append((r["t0"], f"{r['role'].upper()}  {r['msgId']:04X}  {speed_name(r['step']):<6} {r['sec']:5.1f} s  frames {r.get('ok', '-')}/{r['sent']} (needs {r['need']})  SNR {num(r.get('snr'))}  peak {num(r.get('peak'))}  app: "
                       + (("delivered" if app[0]["ok"] else "damaged") if app else "not delivered") + ("" if r["recorded"] else "  (NOT RECORDED: the other phone was not listening)")))
     for t, line in sorted(lines):
         print(time.strftime("%H:%M:%S", time.localtime(t / 1000)), line)
@@ -268,11 +268,11 @@ def show(r):
             print("echo after direct sound: " + ", ".join(f"{v['ms']} ms {v['db']}" for v in t["echo"]))
         if "probe" in p:
             print("\n-- capacity probe: possible bit/s at 6 dB from the theoretical limit")
-            print("drive rms   200-3700   600-2000   400-2800 (speeds 4-10)")
+            print("drive rms   200-3700   600-2000   400-2800 (OFDM)")
             for v in p["probe"]:
                 print(f"{v['rms']:9} {v['bitrate']:10} {v['bitrateTurboBand']:10} {v['bitrateWide']:10}")
             b = best_level(r)
-            print(f"at the best level ({b['rms']}; speeds 4-6 use 0.4, 7-10 use 0.28):\n   Hz   level   SNR   signal/(noise+distortion)  [dB]")
+            print(f"at the best level ({b['rms']}; OFDM 1-3 use 0.4, 4-7 use 0.28):\n   Hz   level   SNR   signal/(noise+distortion)  [dB]")
             for v in b["bands"]:
                 print(f"{v['f']:5d} {v['db']:7} {v['snr']:6} {v['sinad']:6}   " + "#" * max(0, round((v["sinad"] or 0) / 1.5)))
         if "steady" in p:
@@ -286,12 +286,17 @@ def show(r):
         print("\nspeed      frames ok   values wrong   SNR / lowest   bit/s" + ("  messages" if "need" in fr[0] else ""))
         for i, g in group(fr).items():
             ser = [f["ser"] for f in g if f["ser"] is not None]
-            snr = [v for f in g if (v := f.get("snr", f.get("warmSnr"))) is not None]  # warmSnr: runs from before the ten speeds
+            snr = [v for f in g if (v := f.get("snr", f.get("warmSnr"))) is not None]  # warmSnr: runs from before the new modem
             lo = [v for f in g if (v := f.get("snrMin")) is not None]
             f1 = lambda v, fn: f"{fn(v):.1f}" if v else "-"
             mean = lambda v: sum(v) / len(v)
             print(f"{i:10} {sum(f['ok'] for f in g):3}/{sum(f['sent'] for f in g):<3}     {f1(ser, mean):>6}%       {f1(snr, mean):>6} / {f1(lo, min):<6}   {g[0]['bitsPerSec']}"
                   + (f"   {sum(f['delivered'] for f in g)}/{len(g)}" if "need" in g[0] else ""))
+
+
+def speed_name(step):
+    """Place among all the speeds (1-10) -> the name people see (profiles.js)."""
+    return f"FSK {step}" if step <= 3 else f"OFDM {step - 3}"
 
 
 def group(frames):
@@ -337,7 +342,7 @@ def main():
     p.add_argument("--reps", type=int)
     p.add_argument("--rows", type=int)
     p.add_argument("--seed", type=int)
-    p.add_argument("--speeds", type=lambda v: [int(i) for i in v.split(",")], help="comma list, e.g. 5,7,8 (default: all ten)")
+    p.add_argument("--speeds", type=lambda v: v.upper().split(","), help="comma list: F1-F3 = FSK, O1-O7 = OFDM, e.g. O2,O4 (default: all)")
     p.add_argument("--auto", action="store_true")
     p.add_argument("--sim", help="simulator settings as JSON instead of phones")
     p.set_defaults(title=None, tx_text=None, rx_text=None)

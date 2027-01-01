@@ -1,4 +1,4 @@
-// OFDM, the signal of speeds 4-10: 288 data carriers side by side in 400-2800 Hz, the way Wi-Fi
+// OFDM, the signal of normal reception (OFDM 1-7): 288 data carriers side by side in 400-2800 Hz, the way Wi-Fi
 // and digital radio do it. This file makes the signal, ofdm-demod.js receives it.
 //
 // Frame:  [preamble 72 ms][symbol 136 ms] x 4   (x 8 or 16 where every bit is sent 2 or 4 times)

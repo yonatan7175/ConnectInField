@@ -1,5 +1,5 @@
 // Lab app: message -> modem -> simulated 624 channel -> receiver, with all the views.
-import { SR, SPEEDS, PROFILES, DEFAULT, speed, modeOf } from '../modem/profiles.js';
+import { SR, SPEEDS, PROFILES, DEFAULT, speed } from '../modem/profiles.js';
 import { modulate } from '../modem/modulator.js';
 import { demodulate, SYNC_THRESHOLD } from '../modem/demodulator.js';
 import { encodeMessage, decodeMessage, toFrames, moreFrames, sizeOf, Assembler } from '../modem/message.js';
@@ -451,15 +451,15 @@ function showRec(el, link, { receiver = false } = {}) {
   if (!link) return;
   const { rec, lost } = link;
   const p = speed(rec.step);
-  const name = `מהירות ${p.step} (${modeOf(p.step).name})`;
+  const to = p.kind === speed(link.step).kind ? `למהירות ${p.level}` : `ל${p.title}`;
   const ratio = p.netBps / speed(link.step).netBps;
-  const head = rec.change ? `💡 להודעה הבאה: <b>${name}</b>` : `✔ <b>${name}</b> מתאימה לקשר הזה`;
+  const head = rec.change ? `💡 להודעה הבאה: <b>${p.title}</b>` : `✔ <b>${p.title}</b> מתאימה לקשר הזה`;
   const why = rec.change ? ` · ${ratio > 1 ? `פי ${ratio.toFixed(ratio < 3 ? 1 : 0)} מהר יותר` : 'איטי יותר, אבל עמיד יותר'}` : '';
   let html = `<div class="rec-head">${head}</div><div class="rec-why">${rec.reason}${why}</div>`;
-  if (rec.weak) html += '<div class="rec-warn">⚠ הקשר על הקצה, גם למהירות 1. עוזר: להתקרב, להגביה את האנטנה, לצאת ממבנה, לכבות השתקה (squelch).</div>';
-  const say = [rec.change && `תעבור למהירות ${p.step}`, lost === 1 && 'תשלח שוב'].filter(Boolean).join(' ו');
+  if (rec.weak) html += '<div class="rec-warn">⚠ הקשר על הקצה, גם למהירות הכי עמידה. עוזר: להתקרב, להגביה את האנטנה, לצאת ממבנה, לכבות השתקה (squelch).</div>';
+  const say = [rec.change && `תעבור ${to}`, lost === 1 && 'תשלח שוב'].filter(Boolean).join(' ו');
   if (receiver && say) html += `<div class="rec-say">אמרו לשולח בקשר: <b>"${say}"</b></div>`;
-  if (!receiver && rec.change) html += `<button class="small accent" data-use-profile="${p.id}">עבור למהירות ${p.step}</button>`;
+  if (!receiver && rec.change) html += `<button class="small accent" data-use-profile="${p.id}">עבור ${to}</button>`;
   el.className = 'rec' + (rec.weak ? ' weak' : rec.change ? ' change' : '');
   el.innerHTML = html;
 }
@@ -887,7 +887,7 @@ function renderRx(st = receiver.status()) {
     text = '👂 שומע משהו שנראה כמו שידור… מחפש מסגרות';
   } else if (st.link?.lost === 1) {
     kind = 'part';
-    text = `⚠ נשמע שידור במהירות ${st.link.step}, אבל אי אפשר היה לפענח אותו`;
+    text = `⚠ נשמע שידור (${speed(st.link.step).title}), אבל אי אפשר היה לפענח אותו`;
   } else {
     text = '🎙 מאזין. ממתין לשידור…';
   }
@@ -1182,7 +1182,7 @@ $('reseed').onclick = () => {
 
 function renderProfiles() {
   const how = (p) => (p.kind === 'ofdm' ? `OFDM · ${{ 2: 'QPSK', 4: '16-QAM', 6: '64-QAM' }[p.bps]}` : `${p.M}-FSK × ${p.hop} קבוצות · ${p.baud} צלילים בשנייה`);
-  $('profiles').innerHTML = SPEEDS.map((p) => `
+  $('profiles').innerHTML = SPEEDS.map((p) => `${p.level === 1 ? `<div class="mini profile-mode">${p.mode.title} (${p.mode.name})</div>` : ''}
     <div class="profile ${p === state.profile ? 'active' : ''}" data-id="${p.id}"
       title="${how(p)} · תדרים ${Math.round(p.tones[0])}–${Math.round(p.tones[p.tones.length - 1])} Hz · ${p.frameSec.toFixed(2)} שנ׳ למסגרת">
       <input type="radio" name="prof" ${p === state.profile ? 'checked' : ''}>

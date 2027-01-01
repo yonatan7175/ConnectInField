@@ -2,13 +2,13 @@
 <html>
 <head><meta charset="utf-8"><title>All speeds on random links</title></head>
 <body style="font-family: monospace; background:#111; color:#ddd">
-<h3>All speeds on random links (?kinds=radio,hard&amp;links=20&amp;from=1&amp;speeds=4,5,6)</h3>
+<h3>All speeds on random links (?kinds=radio,hard&amp;links=20&amp;from=1&amp;speeds=O1,O2,O3)</h3>
 <pre id="out">running…</pre>
 <script type="module">
 // The modem's exam (links.js). For every kind of link: the share of frames that arrived at each
 // speed, what following the receiver's recommendation gives, and how long decoding takes (only in
 // a normal browser window: tests/run.sh uses a virtual clock).
-import { SPEEDS, DEFAULT, speed } from '../src/modem/profiles.js';
+import { SPEEDS, DEFAULT, byCode, speed } from '../src/modem/profiles.js';
 import { modulate } from '../src/modem/modulator.js';
 import { demodulate } from '../src/modem/demodulator.js';
 import { toFrames } from '../src/modem/message.js';
@@ -19,8 +19,8 @@ import { KINDS, randomLink, pass } from './links.js';
 const q = new URLSearchParams(location.search);
 const list = (k, all) => (q.has(k) ? q.get(k).split(',') : all);
 const links = +(q.get('links') ?? 20), from = +(q.get('from') ?? 1), F = 4;
-const steps = list('speeds', SPEEDS.map((p) => p.step)).map(Number);
-const lines = [`${links} links of each kind, ${F} frames at each speed`, ''.padEnd(8) + steps.map((s) => String(s).padStart(7)).join('') + '   recommended after a message at ' + DEFAULT.name];
+const steps = list('speeds', SPEEDS.map((p) => p.code)).map((c) => byCode(c).step);
+const lines = [`${links} links of each kind, ${F} frames at each speed`, ''.padEnd(8) + steps.map((s) => speed(s).code.padStart(7)).join('') + '   recommended after a message at ' + DEFAULT.name];
 const show = () => { document.getElementById('out').textContent = lines.join('\n'); };
 const pc = (v) => `${Math.round(100 * v)}%`;
 
@@ -55,7 +55,7 @@ for (const kind of list('kinds', KINDS)) {
     }
     await new Promise((r) => setTimeout(r));
   }
-  lines.push(kind.padEnd(8) + steps.map((s) => pc(sum.get(s)).padStart(7)).join('') + (rec.n ? `   speed ${(rec.step / rec.n).toFixed(1)} on average: ${pc(rec.ok / rec.n)} of frames, ${Math.round(rec.bps / rec.n)} bit/s` : ''));
+  lines.push(kind.padEnd(8) + steps.map((s) => pc(sum.get(s)).padStart(7)).join('') + (rec.n ? `   place ${(rec.step / rec.n).toFixed(1)} of 10 on average: ${pc(rec.ok / rec.n)} of frames, ${Math.round(rec.bps / rec.n)} bit/s` : ''));
   show();
 }
 const total = links * list('kinds', KINDS).length;

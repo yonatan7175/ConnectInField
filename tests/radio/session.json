@@ -1,13 +1,13 @@
 [
- {"suite": "speeds", "speeds": [4, 5, 6, 7, 8, 9, 10], "frames": 8, "probe": true, "label": "all the fast speeds",
+ {"suite": "speeds", "speeds": ["O1", "O2", "O3", "O4", "O5", "O6", "O7"], "frames": 8, "probe": true, "label": "all the fast speeds",
   "tx": "הרמקול התחתון של הטלפון מול המיקרופון של המ.ק, ווליום 100%.\nלא להזיז בין הלחיצות.",
   "rx": "המיקרופון של הטלפון ליד הרמקול של המ.ק, ווליום בינוני.\nלהניח את שניהם על משטח ולא להזיז עד הסוף."},
- {"suite": "message", "speeds": [5, 7, 8], "reps": 2, "rows": 12, "label": "full messages"},
- {"suite": "speeds", "speeds": [1, 2, 3], "frames": 4, "label": "slow speeds"},
- {"suite": "speeds", "speeds": [5, 6, 7, 8], "frames": 8, "probe": true, "dir": "ba", "label": "other direction",
+ {"suite": "message", "speeds": ["O2", "O4", "O5"], "reps": 2, "rows": 12, "label": "full messages"},
+ {"suite": "speeds", "speeds": ["F1", "F2", "F3"], "frames": 4, "label": "slow speeds"},
+ {"suite": "speeds", "speeds": ["O2", "O3", "O4", "O5"], "frames": 8, "probe": true, "dir": "ba", "label": "other direction",
   "tx": "עכשיו הטלפון הזה משדר. אותה אחיזה: הרמקול התחתון מול המיקרופון של המ.ק, ווליום 100%.",
   "rx": "עכשיו הטלפון הזה מקליט. המיקרופון שלו ליד הרמקול של המ.ק, בלי להזיז."},
- {"suite": "speeds", "speeds": [1, 3, 4, 5, 6], "frames": 4, "label": "weak link",
+ {"suite": "speeds", "speeds": ["F1", "F3", "O1", "O2", "O3"], "frames": 4, "label": "weak link",
   "tx": "מחלישים את הקשר: הספק נמוך, מרחק גדול יותר או בתוך מבנה.\nרק אם עדיין שומעים דיבור.",
   "rx": "לא להזיז את הטלפון. השולח מחליש את הקשר."}
 ]

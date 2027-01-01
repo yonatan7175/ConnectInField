@@ -1,7 +1,7 @@
 // Test sounds for a real radio. A suite is a list of "presses" (one PTT press each);
 // every press is [warm-up tone][marker chirp][content][marker chirp], and its description
 // (times in seconds from the start of the press) is all the analyzer needs.
-import { SR, AMP, SPEEDS, speed } from '../../src/modem/profiles.js';
+import { SR, AMP, SPEEDS, byCode } from '../../src/modem/profiles.js';
 import { modulate } from '../../src/modem/modulator.js';
 import { fft } from '../../src/dsp/fft.js';
 import { mulberry32 } from '../../src/dsp/rng.js';
@@ -150,9 +150,9 @@ async function messagePresses(speeds, reps, rows, seed) {
   return out;
 }
 
-/** opts: { suite, speeds, frames, reps, rows, seed } -> { samples, meta } */
+/** opts: { suite, speeds (codes: F1-F3, O1-O7), frames, reps, rows, seed } -> { samples, meta } */
 export async function buildSuite(o) {
-  const speeds = o.speeds?.map(speed) ?? SPEEDS;
+  const speeds = o.speeds?.map(byCode) ?? SPEEDS;
   let presses;
   if (o.suite === 'sound') presses = soundPresses();
   else if (o.suite === 'probe') presses = probePresses();
@@ -160,7 +160,7 @@ export async function buildSuite(o) {
   else if (o.suite === 'ptt') presses = Array.from({ length: 4 }, keyupPress);
   else if (o.suite === 'speeds') presses = speedPresses(speeds, o.frames ?? 8, o.reps ?? 1, o.seed ?? 1);
   else if (o.suite === 'message') presses = await messagePresses(speeds, o.reps ?? 1, o.rows ?? 8, o.seed ?? 1);
-  else if (o.suite === 'leak') presses = speedPresses([speed(1)], 2, 1, 9);
+  else if (o.suite === 'leak') presses = speedPresses([byCode('F1')], 2, 1, 9);
   else throw new Error(`unknown suite ${o.suite}`);
   if (o.noise) presses.unshift(new Press('noise').open().add(new Float32Array(n(12)), { kind: 'quiet' }).close());
   if (o.probe) presses.unshift(...probePresses());

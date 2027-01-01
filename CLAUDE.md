@@ -1,6 +1,6 @@
 # Sheteh / ConnectInField
 
-Sends small files as sound over a מ.ק 624 voice channel. Architecture, the ten speeds and all results: `README.md`.
+Sends small files as sound over a מ.ק 624 voice channel. Architecture, the two modes and all results: `README.md`.
 
 ## Rules
 - This repo is public. Never write personal details, computer or Tailscale host names, test places or
@@ -18,7 +18,7 @@ Sends small files as sound over a מ.ק 624 voice channel. Architecture, the ten
 never been decoded on an iPhone or sent through real radios.**
 
 - Unit tests and the offline check passed on 2027-01-01.
-- Every phone must tap עדכן עכשיו: older versions understand only speeds 1 and 3.
+- Every phone must tap עדכן עכשיו: older versions understand only FSK 1 and FSK 3.
 
 ### What was done, 2026-12-24 to 27
 1. **Radio test loop:** Claude plays sounds and messages on one phone, the user carries them through two מ.ק,
@@ -28,17 +28,18 @@ never been decoded on an iPhone or sent through real radios.**
    speed per channel. It cannot make sending faster, because the voice path is the same on every channel.
 3. **Field test** with the old modem (500 m, one pair of radios, 2026-12-25). Findings: README, "What real
    radios showed". Recordings: `captures/radio-1225-*`; the old modem and its test sets: `captures/old-modem/`.
-4. **New modem:** one ladder of ten speeds, 73–8766 bit/s; 1–3 FSK, 4–10 OFDM + LDPC. One slider and four
-   buttons. They replaced the FSK-frequency slider (which the user had asked for) and the three Turbo levels.
-   Only speeds 1 and 3 are understood by older versions, so both phones need the new one.
+4. **New modem:** two separate modes, each with its own speed scale from 1 (the user's decision, 2027-01-01):
+   **FSK 1–3** = "קליטה חלשה מאוד", **OFDM 1–7** (with LDPC) = "קליטה רגילה"; 73–8766 bit/s. Never show people one
+   scale of 1–10: that is only `step` in the code. Older versions understand only FSK 1 and FSK 3.
 5. Removed 18 test pages and tools that worked only with the old modem (still in git history).
 
 ## Next steps, in order
-1. **Two iPhones side by side, no מ.ק.** The public app, updated until the 1–10 speed slider shows. Phones close together, speeds 5, 6, 7, then 8.
+1. **Two iPhones side by side, no מ.ק.** The public app, updated until both modes show a slider from 1.
+   Phones close together, OFDM 2, 3, 4, then 5.
    - What to check: messages arrive, and appear soon after the sound ends. On the laptop the live receiver
      needs under 0.1 of real time when frames decode and up to 0.5 when they fail; not measured on a phone.
-   - טורבו (8–10) may well fail here without anything being broken: on our recordings without radios (1 m apart)
-     speed 6 passed 85% of the frames, speed 7 58%, speed 8 none. That says nothing about a link through radios.
+   - OFDM 5–7 may well fail here without anything being broken: on our recordings without radios (1 m apart)
+     OFDM 3 passed 85% of the frames, OFDM 4 58%, OFDM 5 none. That says nothing about a link through radios.
 2. **Real radios.** Dev server running, phone A (sender) on `/tests/radio.html?phone=a`, phone B (receiver) on
    `?phone=b`, green button tapped on each.
    - `systemd-inhibit tools/radio.py session tests/radio/session.json` in the background (5 steps; `--from N`
@@ -74,8 +75,8 @@ never been decoded on an iPhone or sent through real radios.**
 - `tools/radio.py --help`: radio tests
 
 On this laptop only (not in git), `captures/lab/` repeats the comparisons in the README; its saved results are in `out/`:
-- `gjs -m captures/lab/field.js new '[5,6,7,8]' radio`: the signal rebuilt through the field recordings (`room` =
-  the ones without radios; `old '["normal","fast","turbo"]'` = the old modem). Speeds 1 and 3–10 on `radio` now
+- `gjs -m captures/lab/field.js new '[5,6,7,8]' radio` (`step` numbers, 1–10): the signal rebuilt through the field recordings (`room` =
+  the ones without radios; `old '["normal","fast","turbo"]'` = the old modem). FSK 1, FSK 3 and OFDM 1–7 on `radio` now
   give 90, 93, 92, 91, 84, 36, 26, 14, 0%.
 - `captures/lab/deliver-run.sh` (whole deliveries, old against new) and `exam-run.sh` (all speeds on random links).
 - Random links already used: 1–420 and 1001–1120 for design, 20001–20300, 30001–30030, 40001–40300 and

@@ -1,4 +1,4 @@
-// Decodes one FSK frame (speeds 1-3): one tone at a time, and the receiver measures the energy
+// Decodes one FSK frame (FSK 1-3): one tone at a time, and the receiver measures the energy
 // of every tone a symbol may use. Steps: exact timing, equal gains and echo cancelling learned
 // from the frame itself, soft bits, error correction, CRC.
 import { SR } from './profiles.js';

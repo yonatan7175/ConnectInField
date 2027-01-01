@@ -63,7 +63,7 @@ export function buildEditor(root, onChange, { sample = true, storageKey = null }
     <div class="tab-body" data-body="text"><textarea dir="auto" rows="5" placeholder="כתבו כאן את ההודעה"></textarea></div>
     <div class="tab-body" data-body="file">
       <input type="file">
-      <div class="hint">קבצים קטנים בלבד: עד 26KB, ובמהירויות 1–3 עד 9KB. קובץ גדול לוקח דקות של שידור.</div>
+      <div class="hint">קבצים קטנים בלבד: עד 26KB, ובקליטה חלשה מאוד עד 9KB. קובץ גדול לוקח דקות של שידור.</div>
       <div class="file-info"></div>
     </div>`;
 
